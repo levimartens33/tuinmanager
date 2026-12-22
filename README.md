@@ -1,4 +1,4 @@
-# Tuinplanner (prototype)
+# Tuinmanager (prototype)
 
 Planning, werkbonnen en facturen voor een tuinman. Werkt op de telefoon, zonder account en zonder server:
 alle gegevens staan enkel in de browser van dat toestel.

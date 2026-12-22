@@ -221,12 +221,12 @@ function render() {
     if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
-  document.title = view === 'factuur' && page.docTitle ? page.docTitle : 'Tuinplanner';
+  document.title = view === 'factuur' && page.docTitle ? page.docTitle : 'Tuinmanager';
 }
 
 /** Company name and logo above the desktop sidebar. */
 function renderBrand() {
-  document.getElementById('brand-name').textContent = state.settings.company.name || 'Tuinplanner';
+  document.getElementById('brand-name').textContent = state.settings.company.name || 'Tuinmanager';
   const { logoId } = state.settings;
   if (logoId === brandLogoId) return;
   brandLogoId = logoId;
@@ -275,7 +275,7 @@ function backupNudge() {
 
 function welcomeCard() {
   return card(
-    h('h2', null, 'Welkom bij Tuinplanner'),
+    h('h2', null, 'Welkom bij Tuinmanager'),
     h('p', null, 'Plan je onderhoud, vul werkbonnen in en maak facturen. Alles blijft op dit toestel.'),
     muted('Proefmodus staat aan: facturen krijgen het stempel PROEF tot je dat uitzet bij Instellingen.'),
     btn('Bedrijfsgegevens invullen', () => { state.settings.welcomed = true; persist(); go('instellingen'); }, 'btn primary'),
@@ -1352,7 +1352,7 @@ async function makeBackup() {
   if (saving) await saving;
   const photos = await db.allPhotos();
   const data = { app: 'tuinplanner', version: 1, exportedAt: today, state: { ...state, settings: { ...state.settings, lastBackup: today } }, photos };
-  const file = new File([JSON.stringify(data)], `tuinplanner-backup-${today}.json`, { type: 'application/json' });
+  const file = new File([JSON.stringify(data)], `tuinmanager-backup-${today}.json`, { type: 'application/json' });
   const saved = () => update(() => { state.settings.lastBackup = today; });
   const download = () => {
     const url = URL.createObjectURL(file);
