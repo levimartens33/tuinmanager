@@ -409,8 +409,12 @@ function render() {
 
 /** Company name and logo above the desktop sidebar. */
 function renderBrand() {
-  document.getElementById('brand-name').textContent = state.settings.company.name || 'Tuinmanager';
+  const { name } = state.settings.company;
   const { logoId } = state.settings;
+  const brandName = document.getElementById('brand-name');
+  brandName.textContent = name || '';
+  brandName.hidden = !name;
+  document.getElementById('app-logo').hidden = Boolean(name || logoId);
   if (logoId === brandLogoId) return;
   brandLogoId = logoId;
   const img = document.getElementById('brand-logo');

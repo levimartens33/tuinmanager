@@ -250,3 +250,14 @@ test('a task stored before end dates existed does not erase an end date set else
   assert.equal(answer.conflicts.length, 0);
   assert.equal(b.state.tasks.find((x) => x.id === id).end, '2027-01-15');
 });
+
+test('every file the service worker caches is served, the logo as SVG', async (t) => {
+  const { server, url } = await start();
+  t.after(() => server.close());
+  const logo = await fetch(`${url}/logo.svg`);
+  assert.deepEqual([logo.status, logo.headers.get('content-type')], [200, 'image/svg+xml']);
+  const sw = await (await fetch(`${url}/sw.js`)).text();
+  for (const [, file] of sw.match(/const FILES = \[([\s\S]*?)\]/)[1].matchAll(/'\.\/([^']*)'/g)) {
+    assert.equal((await fetch(`${url}/${file}`)).status, 200, file);
+  }
+});
