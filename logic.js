@@ -99,6 +99,7 @@ export function taskSlots(task, from, to) {
   const weeks = /^w([1-4])$/.exec(task.freq);
   const monthStep = MONTH_STEP[task.freq] || 0;
   if (!weeks && !monthStep) return out;
+  if (isDate(task.end) && task.end < to) to = task.end;
   let k = 0;
   if (weeks) {
     const step = Number(weeks[1]) * 7;
@@ -516,7 +517,7 @@ function fill(def, raw) {
 }
 
 const CLIENT = { id: '', name: '', contact: '', street: '', zip: '', city: '', phone: '', email: '', vat: '', notes: '', archived: false, rateCents: null, materialPrices: {} };
-const TASK = { id: '', clientId: '', desc: '', freq: 'w2', months: [], start: '', since: '', hours: 1, billing: 'fixed', priceCents: 0, checklist: [] };
+const TASK = { id: '', clientId: '', desc: '', freq: 'w2', months: [], start: '', end: '', since: '', hours: 1, billing: 'fixed', priceCents: 0, checklist: [] };
 
 export function normalizeState(raw) {
   const base = defaultState();

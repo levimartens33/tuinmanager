@@ -758,18 +758,27 @@ function taskDialog(clientId, task) {
   const desc = input(task?.desc);
   const freq = select(L.FREQS, task?.freq || 'w2');
   const start = input(task?.start || today, { type: 'date' });
+  const end = input(task?.end || '', { type: 'date' });
   const hours = decimalInput(L.decStr(task?.hours ?? 1));
   const billing = billingFields(task || {}, clientId);
   const chosen = new Set(task?.months || [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   const preview = h('p', { class: 'preview' });
   const startLabel = h('span');
-  const monthsLabel = h('span', { class: 'label' });
-  const monthsHint = muted('Tik een maand uit om die beurt over te slaan.');
-  const shownMonths = () => L.slotMonths(freq.value, start.value);
+  // Only weekly tasks have a season. For the others the start date says it all.
+  const seasonal = () => L.slotMonths(freq.value, start.value).length === 12;
+  const activeMonths = () => (seasonal() ? [...chosen].sort((a, b) => a - b) : L.slotMonths('', ''));
+  // Older quarterly and half-yearly tasks can skip months; saving drops that, so say so first.
+  const skipped = task ? L.slotMonths(task.freq, task.start).filter((m) => !task.months.includes(m)) : [];
+  const skippedNote = skipped.length && L.slotMonths(task.freq, task.start).length < 12
+    ? h('p', { class: 'note' }, `Deze taak slaat nu ${skipped.map((m) => L.MONTH_NAMES[m - 1]).join(' en ')} over. Als je bewaart, wordt ze elke keer ingepland.`)
+    : null;
   const showPreview = () => {
     const from = L.isDate(start.value) && start.value > today ? start.value : today;
-    const next = L.taskSlots({ start: start.value, freq: freq.value, months: [...chosen] }, from, L.addDays(from, 800)).slice(0, 4);
-    preview.textContent = next.length ? `Volgende: ${next.map(L.fmtDayYear).join(', ')}` : 'Geen beurten: kies maanden of een andere startdatum.';
+    const all = L.taskSlots({ start: start.value, end: end.value, freq: freq.value, months: activeMonths() }, from, L.addDays(from, 800));
+    const next = all.slice(0, 4).map(L.fmtDayYear).join(', ');
+    if (!all.length) preview.textContent = 'Geen beurten: kijk de datums en maanden na.';
+    else if (!L.isDate(end.value)) preview.textContent = `Volgende: ${next}, … en zo verder, zonder einde.`;
+    else preview.textContent = `Volgende: ${next}${all.length > 4 ? ', …' : ''} (tot en met ${L.fmtDayYear(end.value)}).`;
   };
   const months = h('div', { class: 'months', role: 'group', 'aria-label': 'Actieve maanden' }, L.MONTH_NAMES.map((name, i) => {
     const b = btn(name, () => {
@@ -780,32 +789,27 @@ function taskDialog(clientId, task) {
     }, 'toggle', { 'aria-pressed': String(chosen.has(i + 1)) });
     return b;
   }));
-  // Quarterly and half-yearly: only offer the months that follow from the start date. The others
-  // stay in `chosen` untouched, so opening and saving a task never changes its visits.
-  const showMonths = () => {
-    const shown = shownMonths();
-    const fixed = shown.length < 12;
-    [...months.children].forEach((b, i) => { b.hidden = !shown.includes(i + 1); });
-    startLabel.textContent = fixed ? 'Startdatum (bepaalt de maanden en de dag)' : 'Startdatum (bepaalt de weekdag)';
-    monthsLabel.textContent = fixed ? 'Beurten in' : 'In welke maanden?';
-    monthsHint.hidden = !fixed;
+  const season = h('div', { class: 'stack' }, h('span', { class: 'label' }, 'In welke maanden?'), months);
+  const showFields = () => {
+    season.hidden = !seasonal();
+    startLabel.textContent = seasonal() ? 'Startdatum (bepaalt de weekdag)' : 'Startdatum (bepaalt de maanden en de dag)';
     showPreview();
   };
-  freq.addEventListener('change', showMonths);
-  start.addEventListener('change', showMonths);
-  showMonths();
+  for (const el of [freq, start, end]) el.addEventListener('change', showFields);
+  showFields();
   dialog(task ? 'Onderhoud bewerken' : 'Nieuw terugkerend onderhoud', h('div', { class: 'stack' },
     field('Omschrijving', desc), field('Hoe vaak?', freq), field(startLabel, start),
-    monthsLabel, months, monthsHint, preview,
+    field('Einddatum (optioneel)', end, 'Leeg laten: het onderhoud loopt door.'), skippedNote, season, preview,
     field('Geschatte uren per beurt', hours), billing.nodes,
     task ? muted('Wijzigingen gelden voor toekomstige beurten die je nog niet verplaatst, ingevuld of verwijderd hebt.') : null), [
     {
       label: 'Bewaren', cls: 'btn primary', run() {
         if (!desc.value.trim()) throw new Error('Vul een omschrijving in.');
         if (!L.isDate(start.value)) throw new Error('Kies een startdatum.');
-        if (!shownMonths().some((m) => chosen.has(m))) throw new Error('Kies minstens één maand.');
+        if (end.value && end.value < start.value) throw new Error('De einddatum ligt voor de startdatum.');
+        if (!activeMonths().length) throw new Error('Kies minstens één maand.');
         const data = {
-          desc: desc.value.trim(), freq: freq.value, start: start.value, months: [...chosen].sort((a, b) => a - b),
+          desc: desc.value.trim(), freq: freq.value, start: start.value, end: end.value, months: activeMonths(),
           hours: readHours(hours), ...billing.read(),
         };
         update(() => {
@@ -883,7 +887,7 @@ function viewClient(id) {
           tasks.map((t) => card(
             h('strong', null, t.desc),
             h('span', { class: 'muted' }, freqText(t)),
-            h('span', { class: 'muted' }, monthsText(t)),
+            h('span', { class: 'muted' }, t.end ? `${monthsText(t)} · tot en met ${L.fmtDayYear(t.end)}` : monthsText(t)),
             h('div', { class: 'row' },
               btn('Bewerken', () => taskDialog(id, t)),
               btn('Stoppen', () => confirmDialog('Onderhoud stoppen?', `"${t.desc}" wordt niet meer ingepland. Afgewerkte en ingevulde werkbonnen blijven.`, 'Stoppen', () => update(() => {
