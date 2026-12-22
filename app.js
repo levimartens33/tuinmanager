@@ -1,0 +1,1295 @@
+// UI. All user text goes into the DOM as text nodes (never innerHTML).
+import * as L from './logic.js';
+import * as db from './store.js';
+
+let state = L.defaultState();
+let today = L.todayStr();
+let weekStart = L.startOfWeek(today);
+let selectedVisit = null;
+let clientSearch = '';
+let showArchived = false;
+let billSelection = new Set();
+let lastRoute = '';
+
+const $main = document.getElementById('main');
+const $title = document.getElementById('title');
+const $kicker = document.getElementById('kicker');
+const $toast = document.getElementById('toast');
+
+/* ---------- DOM helpers ---------- */
+
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'value') el.dataset.value = v;
+    else if (k === 'checked' || k === 'disabled') el[k] = true;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  // Set after the children so a <select> has its options.
+  if (attrs && attrs.value !== undefined && attrs.value !== null) el.value = attrs.value;
+  return el;
+}
+
+const btn = (label, onclick, cls = 'btn', attrs = {}) => h('button', { type: 'button', class: cls, onclick, ...attrs }, label);
+const card = (...children) => h('section', { class: 'card' }, ...children);
+const muted = (...children) => h('p', { class: 'muted' }, ...children);
+const badge = (text, kind = '') => h('span', { class: `badge ${kind}` }, text);
+
+function field(label, control, hint) {
+  return h('label', { class: 'field' }, h('span', { class: 'label' }, label), control, hint ? h('span', { class: 'muted' }, hint) : null);
+}
+function input(value, attrs = {}) {
+  return h('input', { type: 'text', value: value ?? '', autocomplete: 'off', ...attrs });
+}
+const decimalInput = (value, attrs = {}) => input(value, { inputmode: 'decimal', ...attrs });
+const textarea = (value, attrs = {}) => h('textarea', { rows: '3', value: value ?? '', ...attrs });
+function select(options, value, attrs = {}) {
+  return h('select', { value, ...attrs }, options.map(([v, label]) => h('option', { value: v }, label)));
+}
+
+let toastTimer = null;
+function toast(message) {
+  $toast.textContent = message;
+  $toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $toast.hidden = true; }, 6000);
+}
+
+/* ---------- dialogs ---------- */
+
+function closeDialogs() {
+  for (const d of document.querySelectorAll('dialog')) { d.close(); d.remove(); }
+}
+
+/** actions: [{ label, cls, run }]. `run` returning false (or throwing) keeps the dialog open. */
+function dialog(title, body, actions) {
+  const error = h('p', { class: 'error', role: 'alert' });
+  const dlg = h('dialog', { 'aria-label': title });
+  const close = () => { dlg.close(); dlg.remove(); };
+  const buttons = actions.map((a) => btn(a.label, async (e) => {
+    const button = e.currentTarget;
+    button.disabled = true;
+    try {
+      error.textContent = '';
+      if (!a.run) { close(); return; }
+      if (await a.run() !== false) close();
+    } catch (err) {
+      error.textContent = err.message;
+      error.scrollIntoView({ block: 'nearest' });
+    } finally {
+      button.disabled = false;
+    }
+  }, a.cls || 'btn'));
+  const form = h('form', { onsubmit: (e) => { e.preventDefault(); buttons[0]?.click(); } },
+    h('h2', null, title), body, error, h('div', { class: 'actions' }, buttons),
+    h('button', { type: 'submit', hidden: true }));
+  dlg.append(form);
+  dlg.addEventListener('cancel', () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+  return { close };
+}
+
+function confirmDialog(title, message, yesLabel, run, danger = false) {
+  dialog(title, h('p', null, message), [
+    { label: yesLabel, cls: danger ? 'btn danger' : 'btn primary', run },
+    { label: 'Annuleren' },
+  ]);
+}
+
+/* ---------- persistence ---------- */
+
+let saving = null;
+let dirty = false;
+
+/** Writes the state; calls made while a write is running are merged into one next write. */
+function persist() {
+  dirty = true;
+  saving ||= (async () => {
+    try {
+      while (dirty) {
+        dirty = false;
+        await db.save(state);
+      }
+      return true;
+    } catch (err) {
+      dirty = false;
+      await reload();
+      dialog('Niet opgeslagen', h('p', null, `${err.message} De laatste wijziging is niet bewaard${err.conflict ? '; de nieuwste gegevens zijn geladen' : ''}.`), [{ label: 'Begrepen', cls: 'btn primary' }]);
+      return false;
+    } finally {
+      saving = null;
+    }
+  })();
+  return saving;
+}
+
+async function reload() {
+  const stored = await db.load();
+  state = stored ? L.normalizeState(stored) : L.defaultState();
+  render();
+}
+
+function update(fn) {
+  fn?.();
+  persist();
+  render();
+}
+
+/* ---------- lookups ---------- */
+
+const clientById = (id) => state.clients.find((c) => c.id === id);
+const visitById = (id) => state.visits.find((v) => v.id === id);
+const clientName = (id) => clientById(id)?.name || 'Onbekende klant';
+const activeClients = () => state.clients.filter((c) => !c.archived).sort((a, b) => a.name.localeCompare(b.name, 'nl'));
+const liveVisits = () => state.visits.filter((v) => v.status !== 'deleted');
+const byName = (a, b) => clientName(a.clientId).localeCompare(clientName(b.clientId), 'nl');
+const address = (c) => [c.street, [c.zip, c.city].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+const telHref = (phone) => `tel:${phone.replace(/[^\d+]/g, '')}`;
+
+function ensureVisits(until) {
+  if (L.generateVisits(state, today, until)) persist();
+}
+
+/* ---------- routing ---------- */
+
+const go = (route) => {
+  if (location.hash === `#${route}`) render();
+  else location.hash = route;
+};
+
+function render() {
+  const [view, id] = (location.hash.slice(1) || 'vandaag').split('/');
+  const route = `${view}/${id || ''}`;
+  const views = {
+    vandaag: viewToday, week: viewWeek, klanten: viewClients, klant: viewClient, bon: viewWorkOrder,
+    facturen: viewInvoices, concept: viewDraft, factuur: viewInvoice, meer: viewSettings,
+  };
+  const scroll = route === lastRoute ? $main.scrollTop : 0;
+  const page = (views[view] || viewToday)(id);
+  $title.textContent = page.title;
+  $kicker.textContent = page.kicker || '';
+  $main.replaceChildren(...page.nodes.flat(Infinity).filter(Boolean));
+  $main.scrollTop = scroll;
+  lastRoute = route;
+  const tab = { klant: 'klanten', bon: 'vandaag', concept: 'facturen', factuur: 'facturen' }[view] || (views[view] ? view : 'vandaag');
+  for (const a of document.querySelectorAll('nav a')) {
+    if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+  document.title = view === 'factuur' && page.docTitle ? page.docTitle : 'Tuinplanner';
+}
+
+const backLink = (route, label) => h('a', { class: 'back', href: `#${route}` }, `← ${label}`);
+const notFound = (route) => ({ title: 'Niet gevonden', nodes: [backLink(route, 'Terug')] });
+
+/* ---------- Vandaag ---------- */
+
+function timerVisit() {
+  return state.timer ? visitById(state.timer.visitId) : null;
+}
+
+function visitCard(v) {
+  const overdue = v.status === 'open' && v.date < today;
+  const c = clientById(v.clientId);
+  const running = state.timer?.visitId === v.id;
+  return h('a', { class: 'card visit', href: `#bon/${v.id}` },
+    h('span', { class: 'hours' }, `${L.decStr(v.hours)} u`),
+    h('span', { class: 'grow' },
+      h('strong', null, clientName(v.clientId)),
+      h('span', { class: 'muted' }, v.desc),
+      h('span', { class: 'muted' }, [c?.city, overdue ? `gepland ${L.fmtDay(v.date)}` : null].filter(Boolean).join(' · '))),
+    running ? badge('Klok loopt', 'warn') : v.status === 'done' ? badge('Klaar', 'ok') : overdue ? badge('Te laat', 'warn') : badge('Open'));
+}
+
+function backupNudge() {
+  if (!state.clients.length) return null;
+  const last = state.settings.lastBackup;
+  if (last && L.diffDays(last, today) <= 7) return null;
+  return h('div', { class: 'note' },
+    h('p', null, last ? `Je laatste back-up is van ${L.fmtDate(last)}.` : 'Je hebt nog geen back-up gemaakt. Alles staat enkel op dit toestel.'),
+    btn('Back-up maken', makeBackup));
+}
+
+function welcomeCard() {
+  return card(
+    h('h2', null, 'Welkom bij Tuinplanner'),
+    h('p', null, 'Plan je onderhoud, vul werkbonnen in en maak facturen. Alles blijft op dit toestel.'),
+    muted('Proefmodus staat aan: facturen krijgen het stempel PROEF tot je dat uitzet bij Meer.'),
+    btn('Bedrijfsgegevens invullen', () => { state.settings.welcomed = true; persist(); go('meer'); }, 'btn primary'),
+    btn('Voorbeeldgegevens laden', () => update(() => L.addExampleData(state, today))),
+    btn('Leeg beginnen', () => update(() => { state.settings.welcomed = true; })));
+}
+
+function rainPanel() {
+  const rain = state.rain;
+  if (!rain || rain.date !== today) return null;
+  const perClient = new Map();
+  for (const m of rain.moves) {
+    const v = visitById(m.id);
+    if (v && v.date === rain.to) perClient.set(v.clientId, clientById(v.clientId));
+  }
+  return card(
+    h('h2', null, `Verschoven naar ${L.fmtDay(rain.to)}`),
+    muted('Er wordt niets automatisch verstuurd. Tik om zelf een sms te sturen.'),
+    [...perClient.values()].filter(Boolean).map((c) => {
+      const body = `Dag ${c.contact || c.name}, door de regen verschuift het tuinwerk van vandaag naar ${L.fmtDay(rain.to)}. Groeten, ${state.settings.company.name || 'je tuinman'}`;
+      return c.phone
+        ? h('a', { class: 'btn', href: `sms:${c.phone.replace(/[^\d+]/g, '')}?&body=${encodeURIComponent(body)}` }, `Sms naar ${c.name}`)
+        : muted(`${c.name}: geen telefoonnummer.`);
+    }),
+    h('div', { class: 'row' },
+      btn('Ongedaan maken', () => update(() => { L.undoRain(state, rain); state.rain = null; })),
+      btn('Sluiten', () => update(() => { state.rain = null; }))));
+}
+
+function rain() {
+  if (!L.openVisitsOn(state, today).length) { toast('Er is geen open werk vandaag om te verschuiven.'); return; }
+  update(() => {
+    if (timerVisit()?.date === today) stopTimer();
+    state.rain = L.rainMove(state, today);
+  });
+}
+
+function viewToday() {
+  const open = liveVisits().filter((v) => v.status === 'open');
+  const overdue = open.filter((v) => v.date < today).sort((a, b) => a.date.localeCompare(b.date));
+  const todays = liveVisits().filter((v) => v.date === today)
+    .sort((a, b) => (a.status === 'done') - (b.status === 'done') || byName(a, b));
+  const running = timerVisit();
+  const empty = !state.clients.length && !state.settings.welcomed;
+  return {
+    title: 'Vandaag',
+    kicker: `${L.DAY_LONG[L.weekday(today)]} ${L.fmtDayYear(today).slice(3)}${state.settings.proef ? ' · proefmodus' : ''}`,
+    nodes: empty ? [welcomeCard()] : [
+      running && running.date !== today ? h('a', { class: 'note', href: `#bon/${running.id}` }, `De klok loopt nog bij ${clientName(running.clientId)}.`) : null,
+      rainPanel(),
+      btn('Regendag: schuif open werk door', rain, 'btn rain'),
+      overdue.length ? [h('h2', null, 'Nog niet afgewerkt'), overdue.map(visitCard)] : null,
+      overdue.length ? h('h2', null, 'Vandaag') : null,
+      todays.length ? todays.map(visitCard) : muted('Niets gepland vandaag.'),
+      btn('+ Eenmalige klus', () => jobDialog({ date: today })),
+      backupNudge(),
+    ],
+  };
+}
+
+/* ---------- Week ---------- */
+
+function moveTo(v, date) {
+  if (!L.isDate(date)) return;
+  update(() => {
+    if (L.moveVisit(v, date)) toast(`${clientName(v.clientId)} verplaatst naar ${L.fmtDayYear(date)}.`);
+    selectedVisit = null;
+  });
+}
+
+function removeVisit(v, after) {
+  confirmDialog('Klus verwijderen?', `${clientName(v.clientId)} – ${v.desc} op ${L.fmtDayYear(v.date)}. Alleen deze beurt wordt verwijderd, ingevulde gegevens en foto's gaan verloren.`, 'Verwijderen', async () => {
+    if (state.timer?.visitId === v.id) state.timer = null;
+    const photos = L.deleteVisit(v);
+    selectedVisit = null;
+    if (await persist()) await db.deletePhotos(photos);
+    after?.();
+    render();
+  }, true);
+}
+
+function weekVisit(v) {
+  const selected = selectedVisit === v.id;
+  const chip = btn(
+    `${clientName(v.clientId)} · ${v.desc} (${L.decStr(v.hours)} u)${v.status === 'done' ? ' · klaar' : ''}`,
+    () => { selectedVisit = selected ? null : v.id; render(); },
+    `chip${selected ? ' on' : ''}`, { 'aria-expanded': String(selected) });
+  if (!selected) return chip;
+  const date = input(v.date, { type: 'date' });
+  return [chip, h('div', { class: 'move' },
+    v.status === 'open' ? [
+      h('div', { class: 'days' }, [0, 1, 2, 3, 4, 5].map((i) => {
+        const d = L.addDays(weekStart, i);
+        return btn(L.DAY_NAMES[i], () => moveTo(v, d), 'btn small', { 'aria-label': `Verplaats naar ${L.fmtDay(d)}`, disabled: d === v.date });
+      })),
+      h('div', { class: 'row end' }, field('Andere datum', date), btn('Verplaats', () => moveTo(v, date.value))),
+    ] : null,
+    h('div', { class: 'row' },
+      h('a', { class: 'btn', href: `#bon/${v.id}` }, 'Werkbon'),
+      v.status === 'open' ? btn('Verwijderen', () => removeVisit(v), 'btn danger') : null))];
+}
+
+function viewWeek() {
+  const end = L.addDays(weekStart, 6);
+  // Far-ahead weeks are filled when you browse to them.
+  ensureVisits(end);
+  const days = [0, 1, 2, 3, 4, 5, 6].map((i) => {
+    const date = L.addDays(weekStart, i);
+    const visits = liveVisits().filter((v) => v.date === date).sort(byName);
+    const hours = visits.reduce((t, v) => t + v.hours, 0);
+    if (i === 6 && !visits.length) return null;
+    return h('section', { class: `card${date === today ? ' today' : ''}` },
+      h('div', { class: 'between' },
+        h('h2', null, `${L.DAY_LONG[i]} ${L.fmtDay(date).slice(3)}`),
+        h('span', { class: hours > 8 ? 'load full' : 'load' }, hours ? `${L.decStr(hours)} u${hours > 8 ? ' · te vol' : ''}` : 'vrij')),
+      visits.map(weekVisit),
+      btn('+ klus', () => jobDialog({ date }), 'btn link', { 'aria-label': `Klus toevoegen op ${L.fmtDay(date)}` }));
+  });
+  const shift = (n) => () => { weekStart = L.addDays(weekStart, n * 7); selectedVisit = null; render(); };
+  return {
+    title: 'Weekplanning',
+    kicker: `${L.fmtDay(weekStart)} tot ${L.fmtDayYear(end)}`,
+    nodes: [
+      h('div', { class: 'row' },
+        btn('‹ Vorige', shift(-1)),
+        btn('Deze week', () => { weekStart = L.startOfWeek(today); render(); }),
+        btn('Volgende ›', shift(1))),
+      muted('Tik op een klus om ze te verplaatsen.'),
+      days,
+    ],
+  };
+}
+
+/* ---------- billing fields shared by task and job dialogs ---------- */
+
+function billingFields(item) {
+  const billing = select([['fixed', 'Vaste prijs per beurt'], ['hourly', 'Uurtarief']], item.billing || 'fixed');
+  const price = decimalInput(item.priceCents !== undefined && item.billing !== 'hourly' ? L.centsStr(item.priceCents) : '');
+  const rate = decimalInput(L.centsStr(item.billing === 'hourly' ? item.priceCents : state.settings.rateCents));
+  const priceField = field('Prijs per beurt, excl. btw (€)', price);
+  const rateField = field('Uurtarief, excl. btw (€)', rate);
+  const sync = () => {
+    priceField.hidden = billing.value !== 'fixed';
+    rateField.hidden = billing.value !== 'hourly';
+  };
+  billing.addEventListener('change', sync);
+  sync();
+  return {
+    nodes: [field('Aanrekenen', billing), priceField, rateField],
+    read() {
+      const cents = L.parseCents(billing.value === 'hourly' ? rate.value : price.value);
+      if (Number.isNaN(cents) || cents < 0) throw new Error('Vul een geldige prijs in.');
+      return { billing: billing.value, priceCents: cents };
+    },
+  };
+}
+
+function readHours(el) {
+  const n = L.parseDecimal(el.value);
+  if (Number.isNaN(n) || n <= 0 || n > 24) throw new Error('Vul het geschatte aantal uren in (bv. 1,5).');
+  return n;
+}
+
+function jobDialog({ date, clientId }) {
+  const clients = activeClients();
+  if (!clients.length) {
+    toast('Voeg eerst een klant toe.');
+    go('klanten');
+    return;
+  }
+  const client = select(clients.map((c) => [c.id, c.name]), clientId || clients[0].id);
+  const desc = input('');
+  const when = input(date, { type: 'date' });
+  const hours = decimalInput('1');
+  const billing = billingFields({});
+  dialog('Eenmalige klus', h('div', { class: 'stack' },
+    field('Klant', client), field('Omschrijving', desc), field('Datum', when), field('Geschatte uren', hours), billing.nodes), [
+    {
+      label: 'Inplannen', cls: 'btn primary', run() {
+        if (!desc.value.trim()) throw new Error('Vul een omschrijving in.');
+        if (!L.isDate(when.value)) throw new Error('Kies een datum.');
+        const visit = L.makeVisit({
+          clientId: client.value, desc: desc.value.trim(), date: when.value, hours: readHours(hours),
+          touched: true, ...billing.read(),
+        });
+        visit.checklist = [{ text: visit.desc, done: false }];
+        update(() => state.visits.push(visit));
+        toast(`Klus ingepland op ${L.fmtDayYear(visit.date)}.`);
+      },
+    },
+    { label: 'Annuleren' },
+  ]);
+}
+
+/* ---------- Klanten ---------- */
+
+const CLIENT_FIELDS = [
+  ['name', 'Naam'], ['contact', 'Contactpersoon'], ['street', 'Straat en nummer'], ['zip', 'Postcode', { inputmode: 'numeric' }],
+  ['city', 'Gemeente'], ['phone', 'Telefoon', { type: 'tel' }], ['email', 'E-mail', { type: 'email' }],
+  ['vat', 'Btw-nummer (optioneel)'],
+];
+
+function clientDialog(client) {
+  const inputs = Object.fromEntries(CLIENT_FIELDS.map(([key, , attrs]) => [key, input(client?.[key], attrs)]));
+  const notes = textarea(client?.notes);
+  dialog(client ? 'Klant bewerken' : 'Nieuwe klant', h('div', { class: 'stack' },
+    CLIENT_FIELDS.map(([key, label]) => field(label, inputs[key])),
+    field('Notities (hond, poortcode, sleutel)', notes)), [
+    {
+      label: 'Bewaren', cls: 'btn primary', run() {
+        const data = Object.fromEntries(CLIENT_FIELDS.map(([key]) => [key, inputs[key].value.trim()]));
+        data.notes = notes.value.trim();
+        if (!data.name) throw new Error('Vul een naam in.');
+        if (client) update(() => Object.assign(client, data));
+        else {
+          const created = { id: L.newId('c'), archived: false, ...data };
+          state.clients.push(created);
+          state.settings.welcomed = true;
+          persist();
+          go(`klant/${created.id}`);
+        }
+      },
+    },
+    { label: 'Annuleren' },
+  ]);
+}
+
+function viewClients() {
+  const list = h('div', { class: 'stack' });
+  const fill = () => {
+    const q = clientSearch.toLowerCase();
+    const found = state.clients
+      .filter((c) => (showArchived || !c.archived) && [c.name, c.contact, c.street, c.city, c.phone].join(' ').toLowerCase().includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name, 'nl'));
+    list.replaceChildren(...found.map((c) => h('a', { class: 'card', href: `#klant/${c.id}` },
+      h('strong', null, c.name, c.archived ? ' (gearchiveerd)' : ''),
+      h('span', { class: 'muted' }, address(c) || 'Geen adres'))));
+    if (!found.length) list.append(muted(state.clients.length ? 'Geen klanten gevonden.' : 'Nog geen klanten.'));
+  };
+  fill();
+  const search = input(clientSearch, { type: 'search', placeholder: 'Naam, gemeente, telefoon', oninput: (e) => { clientSearch = e.target.value; fill(); } });
+  return {
+    title: 'Klanten',
+    kicker: `${activeClients().length} actief`,
+    nodes: [
+      btn('+ Nieuwe klant', () => clientDialog(null), 'btn primary'),
+      field('Zoeken', search),
+      list,
+      state.clients.some((c) => c.archived)
+        ? btn(showArchived ? 'Verberg gearchiveerde' : 'Toon gearchiveerde', () => { showArchived = !showArchived; render(); }, 'btn link')
+        : null,
+    ],
+  };
+}
+
+function freqText(task) {
+  const freq = L.FREQS.find((f) => f[0] === task.freq)?.[1] || '';
+  const price = task.billing === 'hourly' ? `${L.euro(task.priceCents)} per uur` : `${L.euro(task.priceCents)} per beurt`;
+  return `${freq.toLowerCase()} · ${L.decStr(task.hours)} u · ${price}`;
+}
+
+function taskDialog(clientId, task) {
+  const desc = input(task?.desc);
+  const freq = select(L.FREQS, task?.freq || 'w2');
+  const start = input(task?.start || today, { type: 'date' });
+  const hours = decimalInput(L.decStr(task?.hours ?? 1));
+  const billing = billingFields(task || {});
+  const chosen = new Set(task?.months || [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  const preview = h('p', { class: 'preview' });
+  const showPreview = () => {
+    const from = L.isDate(start.value) && start.value > today ? start.value : today;
+    const next = L.taskSlots({ start: start.value, freq: freq.value, months: [...chosen] }, from, L.addDays(from, 800)).slice(0, 4);
+    preview.textContent = next.length ? `Volgende: ${next.map(L.fmtDayYear).join(', ')}` : 'Geen beurten: kies maanden of een andere startdatum.';
+  };
+  const months = h('div', { class: 'months', role: 'group', 'aria-label': 'Actieve maanden' }, L.MONTH_NAMES.map((name, i) => {
+    const b = btn(name, () => {
+      if (chosen.has(i + 1)) chosen.delete(i + 1);
+      else chosen.add(i + 1);
+      b.setAttribute('aria-pressed', String(chosen.has(i + 1)));
+      showPreview();
+    }, 'toggle', { 'aria-pressed': String(chosen.has(i + 1)) });
+    return b;
+  }));
+  freq.addEventListener('change', showPreview);
+  start.addEventListener('change', showPreview);
+  showPreview();
+  dialog(task ? 'Onderhoud bewerken' : 'Nieuw terugkerend onderhoud', h('div', { class: 'stack' },
+    field('Omschrijving', desc), field('Hoe vaak?', freq), field('Startdatum (bepaalt de weekdag)', start),
+    h('span', { class: 'label' }, 'In welke maanden?'), months, preview,
+    field('Geschatte uren per beurt', hours), billing.nodes,
+    task ? muted('Wijzigingen gelden voor toekomstige beurten die je nog niet verplaatst, ingevuld of verwijderd hebt.') : null), [
+    {
+      label: 'Bewaren', cls: 'btn primary', run() {
+        if (!desc.value.trim()) throw new Error('Vul een omschrijving in.');
+        if (!L.isDate(start.value)) throw new Error('Kies een startdatum.');
+        if (!chosen.size) throw new Error('Kies minstens één maand.');
+        const data = {
+          desc: desc.value.trim(), freq: freq.value, start: start.value, months: [...chosen].sort((a, b) => a - b),
+          hours: readHours(hours), ...billing.read(),
+        };
+        update(() => {
+          if (task) {
+            Object.assign(task, data);
+            L.regenerateTask(state, task.id, today);
+          } else {
+            state.tasks.push({ id: L.newId('t'), clientId, checklist: [], since: today, ...data });
+            L.generateVisits(state, today);
+          }
+        });
+      },
+    },
+    { label: 'Annuleren' },
+  ]);
+}
+
+function deleteClient(client) {
+  const invoiced = state.invoices.some((i) => i.client.id === client.id);
+  const message = invoiced
+    ? `${client.name} heeft facturen en wordt daarom gearchiveerd. Geplande beurten verdwijnen, facturen en werkbonnen blijven.`
+    : `${client.name} wordt verwijderd, samen met alle afspraken, werkbonnen en foto's. Dit kan niet ongedaan gemaakt worden.`;
+  confirmDialog(invoiced ? 'Klant archiveren?' : 'Klant verwijderen?', message, invoiced ? 'Archiveren' : 'Verwijderen', async () => {
+    const mine = state.visits.filter((v) => v.clientId === client.id);
+    const gone = mine.filter((v) => !invoiced || (v.status === 'open' && !L.hasWork(v)));
+    const goneIds = new Set(gone.map((v) => v.id));
+    const photos = gone.flatMap((v) => [...v.photos.before, ...v.photos.after]);
+    state.visits = state.visits.filter((v) => !goneIds.has(v.id));
+    if (state.timer && goneIds.has(state.timer.visitId)) state.timer = null;
+    if (state.draft?.clientId === client.id) state.draft = null;
+    if (invoiced) client.archived = true;
+    else {
+      state.clients = state.clients.filter((c) => c.id !== client.id);
+      state.tasks = state.tasks.filter((t) => t.clientId !== client.id);
+    }
+    if (await persist()) await db.deletePhotos(photos);
+    go('klanten');
+  }, true);
+}
+
+function viewClient(id) {
+  const client = clientById(id);
+  if (!client) return notFound('klanten');
+  const tasks = state.tasks.filter((t) => t.clientId === id);
+  const upcoming = liveVisits().filter((v) => v.clientId === id && v.status === 'open').sort((a, b) => a.date.localeCompare(b.date)).slice(0, 4);
+  const done = liveVisits().filter((v) => v.clientId === id && v.status === 'done').sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
+  const where = address(client);
+  return {
+    title: client.name,
+    kicker: client.archived ? 'Gearchiveerde klant' : 'Klant',
+    nodes: [
+      backLink('klanten', 'Klanten'),
+      card(
+        client.contact ? h('p', null, client.contact) : null,
+        where ? h('p', null, where) : null,
+        client.phone ? h('p', null, client.phone) : null,
+        client.email ? h('p', null, client.email) : null,
+        client.vat ? h('p', null, `Btw ${client.vat}`) : null,
+        h('div', { class: 'row' },
+          client.phone ? h('a', { class: 'btn', href: telHref(client.phone) }, 'Bellen') : null,
+          where ? h('a', { class: 'btn', href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(where)}`, target: '_blank', rel: 'noopener noreferrer' }, 'Route') : null,
+          btn('Bewerken', () => clientDialog(client)))),
+      client.notes ? h('div', { class: 'note pre' }, client.notes) : null,
+      client.archived
+        ? btn('Terug actief maken', () => update(() => {
+          client.archived = false;
+          for (const t of tasks) L.regenerateTask(state, t.id, today);
+        }), 'btn primary')
+        : [
+          h('h2', null, 'Terugkerend onderhoud'),
+          tasks.map((t) => card(
+            h('strong', null, t.desc),
+            h('span', { class: 'muted' }, freqText(t)),
+            h('span', { class: 'muted' }, t.months.length === 12 ? 'Het hele jaar' : t.months.map((m) => L.MONTH_NAMES[m - 1]).join(', ')),
+            h('div', { class: 'row' },
+              btn('Bewerken', () => taskDialog(id, t)),
+              btn('Stoppen', () => confirmDialog('Onderhoud stoppen?', `"${t.desc}" wordt niet meer ingepland. Afgewerkte en ingevulde werkbonnen blijven.`, 'Stoppen', () => update(() => {
+                L.removeTask(state, t.id);
+                if (state.timer && !visitById(state.timer.visitId)) state.timer = null;
+              }), true), 'btn danger')))),
+          btn('+ Onderhoud toevoegen', () => taskDialog(id, null), 'btn primary'),
+          btn('+ Eenmalige klus', () => jobDialog({ date: today, clientId: id })),
+        ],
+      upcoming.length ? [h('h2', null, 'Gepland'), upcoming.map(visitCard)] : null,
+      done.length ? [h('h2', null, 'Laatst afgewerkt'), done.map((v) => h('a', { class: 'card', href: `#bon/${v.id}` }, h('strong', null, L.fmtDayYear(v.date)), h('span', { class: 'muted' }, v.desc)))] : null,
+      client.archived ? null : btn(state.invoices.some((i) => i.client.id === id) ? 'Klant archiveren' : 'Klant verwijderen', () => deleteClient(client), 'btn danger'),
+    ],
+  };
+}
+
+/* ---------- images ---------- */
+
+function loadImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Dit bestand kan niet als afbeelding gelezen worden.')); };
+    img.src = url;
+  });
+}
+
+async function downscale(file, max, type) {
+  const img = await loadImage(file);
+  // Some SVG files have no intrinsic size.
+  const w = img.naturalWidth || max;
+  const ht = img.naturalHeight || max;
+  const scale = file.type === 'image/svg+xml' ? max / Math.max(w, ht) : Math.min(1, max / Math.max(w, ht));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w * scale));
+  canvas.height = Math.max(1, Math.round(ht * scale));
+  const ctx = canvas.getContext('2d');
+  if (type === 'image/jpeg') {
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL(type, 0.8);
+}
+
+function storedImage(id, alt) {
+  const img = h('img', { alt });
+  db.getPhoto(id).then((data) => { if (data) img.src = data; });
+  return img;
+}
+
+function fileButton(label, attrs, onFile, cls = 'btn file') {
+  const el = h('input', {
+    type: 'file', ...attrs,
+    onchange: async () => {
+      const file = el.files[0];
+      el.value = '';
+      if (!file) return;
+      try { await onFile(file); } catch (err) { toast(err.message); }
+    },
+  });
+  return h('label', { class: cls }, label, el);
+}
+
+/* ---------- Werkbon ---------- */
+
+/** Adds the running time to its visit. Does not save. */
+function stopTimer() {
+  const timer = state.timer;
+  if (!timer) return;
+  state.timer = null;
+  const v = visitById(timer.visitId);
+  if (!v) return;
+  const minutes = L.timerMinutes(Date.now() - timer.start);
+  v.minutes += minutes;
+  v.touched = true;
+  toast(minutes ? `${L.decStr(minutes / 60)} u bijgeteld bij ${clientName(v.clientId)}.` : 'Minder dan een minuut: niets bijgeteld.');
+}
+
+function elapsedText() {
+  const secs = Math.max(0, Math.floor((Date.now() - state.timer.start) / 1000));
+  const two = (n) => String(n).padStart(2, '0');
+  return `Stop · ${Math.floor(secs / 3600)}:${two(Math.floor(secs / 60) % 60)}:${two(secs % 60)}`;
+}
+
+function startDraft(clientId, visitIds) {
+  const make = () => {
+    state.draft = L.makeDraft(state, clientId, visitIds, today);
+    billSelection = new Set();
+    persist();
+    go('concept');
+  };
+  if (state.draft) confirmDialog('Concept vervangen?', `Er staat nog een niet-afgewerkte factuur klaar voor ${clientName(state.draft.clientId)}.`, 'Vervangen', make, true);
+  else make();
+}
+
+function finishVisit(v, workDate) {
+  if (state.timer?.visitId === v.id) stopTimer();
+  if (v.billing === 'hourly' && !v.minutes) { persist(); render(); toast('Vul eerst de gewerkte tijd in.'); return; }
+  if (!L.isDate(workDate)) { toast('Kies de datum van het werk.'); return; }
+  update(() => {
+    v.status = 'done';
+    v.touched = true;
+    v.date = workDate;
+    delete v.workDate;
+    // Remember the checklist for the next visits of this task.
+    const task = state.tasks.find((t) => t.id === v.taskId);
+    if (task) {
+      task.checklist = v.checklist.map((c) => c.text);
+      for (const other of state.visits) {
+        if (other.taskId === task.id && other.status === 'open' && !other.touched) {
+          other.checklist = task.checklist.map((text) => ({ text, done: false }));
+        }
+      }
+    }
+  });
+  dialog('Werkbon afgesloten', h('p', null, `${clientName(v.clientId)} – ${v.desc}`), [
+    { label: 'Factuur maken', cls: 'btn primary', run: () => { startDraft(v.clientId, [v.id]); } },
+    { label: 'Later factureren', run: () => { go('vandaag'); } },
+  ]);
+}
+
+function viewWorkOrder(id) {
+  const v = visitById(id);
+  if (!v || v.status === 'deleted') return notFound('vandaag');
+  const client = clientById(v.clientId);
+  const locked = v.status === 'done';
+  const touch = () => { v.touched = true; persist(); };
+  const change = (fn) => { fn(); touch(); render(); };
+  const running = state.timer?.visitId === v.id;
+
+  const time = card(
+    h('div', { class: 'between' }, h('h2', null, 'Gewerkte tijd'), h('span', { class: 'muted' }, `${L.decStr(v.hours)} u gepland`)),
+    locked ? null : btn(running ? elapsedText() : 'Start de klok', () => {
+      if (running) stopTimer();
+      else {
+        stopTimer();
+        state.timer = { visitId: v.id, start: Date.now() };
+        v.workDate = today;
+        v.touched = true;
+      }
+      persist();
+      render();
+    }, running ? 'btn timer running' : 'btn timer primary', running ? { id: 'timer' } : {}),
+    h('div', { class: 'between' },
+      locked ? null : btn('−', () => change(() => { v.minutes = Math.max(0, v.minutes - 15); }), 'btn step', { 'aria-label': 'Kwartier minder' }),
+      h('span', { class: 'big' }, `${L.decStr(v.minutes / 60)} u`),
+      locked ? null : btn('+', () => change(() => { v.minutes += 15; }), 'btn step', { 'aria-label': 'Kwartier meer' })));
+
+  const newCheck = input('', { 'aria-label': 'Nieuw punt', placeholder: 'Nieuw punt' });
+  const addCheck = () => {
+    if (newCheck.value.trim()) change(() => v.checklist.push({ text: newCheck.value.trim(), done: false }));
+  };
+  newCheck.addEventListener('keydown', (e) => { if (e.key === 'Enter') addCheck(); });
+  const checks = card(
+    h('h2', null, 'Gedaan'),
+    v.checklist.map((c, i) => h('div', { class: 'item' },
+      btn(`${c.done ? '✓' : '○'} ${c.text}`, () => change(() => { c.done = !c.done; }), `chip grow${c.done ? ' on' : ''}`, { 'aria-pressed': String(c.done), disabled: locked }),
+      locked ? null : btn('×', () => change(() => v.checklist.splice(i, 1)), 'btn step', { 'aria-label': `${c.text} verwijderen` }))),
+    locked ? null : h('div', { class: 'item' }, newCheck, btn('Toevoegen', addCheck)));
+
+  const addMaterial = (m) => change(() => {
+    const same = v.materials.find((x) => x.name === m.name && x.unit === m.unit && x.priceCents === m.priceCents);
+    if (same) same.qty += m.qty;
+    else v.materials.push(m);
+  });
+  const catalogue = state.settings.materials;
+  const picker = select(catalogue.map((m) => [m.id, `${m.name} · ${L.euro(m.priceCents)} per ${m.unit}`]), catalogue[0]?.id, { 'aria-label': 'Materiaal uit de lijst' });
+  const freeLine = () => {
+    const name = input('');
+    const unit = input('stuk');
+    const qty = decimalInput('1');
+    const price = decimalInput('');
+    dialog('Vrije lijn', h('div', { class: 'stack' }, field('Omschrijving', name), field('Aantal', qty), field('Eenheid', unit), field('Prijs per eenheid, excl. btw (€)', price)), [
+      {
+        label: 'Toevoegen', cls: 'btn primary', run() {
+          const n = L.parseDecimal(qty.value);
+          const cents = L.parseCents(price.value);
+          if (!name.value.trim()) throw new Error('Vul een omschrijving in.');
+          if (!(n > 0)) throw new Error('Vul een aantal in.');
+          if (Number.isNaN(cents)) throw new Error('Vul een geldige prijs in.');
+          addMaterial({ name: name.value.trim(), unit: unit.value.trim(), qty: n, priceCents: cents });
+        },
+      },
+      { label: 'Annuleren' },
+    ]);
+  };
+  const materials = card(
+    h('h2', null, 'Materiaal'),
+    v.materials.map((m, i) => {
+      const qty = decimalInput(L.decStr(m.qty), { class: 'qty', 'aria-label': `Aantal ${m.name}`, disabled: locked });
+      qty.addEventListener('change', () => {
+        const n = L.parseDecimal(qty.value);
+        change(() => { if (n > 0) m.qty = n; });
+      });
+      return h('div', { class: 'material' },
+        h('span', null, `${m.name} · ${L.euro(m.priceCents)}/${m.unit}`),
+        h('div', { class: 'item end' },
+        locked ? null : btn('−', () => change(() => { if (m.qty > 1) m.qty -= 1; else v.materials.splice(i, 1); }), 'btn step', { 'aria-label': `${m.name} minder` }),
+        qty,
+        locked ? null : btn('+', () => change(() => { m.qty += 1; }), 'btn step', { 'aria-label': `${m.name} meer` })));
+    }),
+    locked && !v.materials.length ? muted('Geen materiaal.') : null,
+    locked ? null : [
+      catalogue.length
+        ? h('div', { class: 'item' }, picker, btn('Toevoegen', () => {
+          const m = catalogue.find((x) => x.id === picker.value);
+          if (m) addMaterial({ name: m.name, unit: m.unit, priceCents: m.priceCents, qty: 1 });
+        }))
+        : muted('Vaste materialen stel je in bij Meer.'),
+      btn('+ Vrije lijn', freeLine),
+    ]);
+
+  const photoBlock = (kind, label) => h('div', { class: 'photos' },
+    h('h3', null, label),
+    v.photos[kind].map((pid, i) => h('figure', null,
+      storedImage(pid, `${label} ${i + 1}`),
+      locked ? null : btn('Verwijder', () => confirmDialog('Foto verwijderen?', 'De foto is daarna weg.', 'Verwijderen', async () => {
+        v.photos[kind] = v.photos[kind].filter((x) => x !== pid);
+        if (await persist()) await db.deletePhotos([pid]);
+        render();
+      }, true), 'btn link'))),
+    locked ? null : fileButton(`+ Foto ${label.toLowerCase()}`, { accept: 'image/*', capture: 'environment' }, async (file) => {
+      const data = await downscale(file, 1280, 'image/jpeg');
+      const pid = L.newId('p');
+      await db.putPhoto(pid, data);
+      // The state may have been reloaded while the photo was processed.
+      const current = visitById(v.id);
+      if (!current) return;
+      current.photos[kind].push(pid);
+      current.touched = true;
+      persist();
+      render();
+    }));
+
+  const remarks = textarea(v.remarks, { disabled: locked, oninput: (e) => { v.remarks = e.target.value; touch(); } });
+  const workDate = input(v.workDate || today, { type: 'date', onchange: (e) => { v.workDate = e.target.value; touch(); } });
+
+  const lines = L.linesFromVisits(state, [v]).map((l) => ({ qty: L.parseDecimal(l.qty), priceCents: L.parseCents(l.price) }));
+  const sum = L.totals(lines, state.settings.vatMode);
+  const summary = card(
+    muted(v.billing === 'hourly' ? `Uurtarief ${L.euro(v.priceCents)}` : `Vaste prijs ${L.euro(v.priceCents)} per beurt`),
+    h('div', { class: 'between' }, h('span', null, 'Excl. btw'), h('span', null, L.euro(sum.subtotalCents))),
+    h('div', { class: 'between' }, h('span', null, `Btw ${sum.rate}%`), h('span', null, L.euro(sum.vatCents))),
+    h('div', { class: 'between total' }, h('span', null, 'Totaal'), h('span', null, L.euro(sum.totalCents))));
+
+  const billed = !L.isBillable(state, v) && v.invoiceId;
+  return {
+    title: clientName(v.clientId),
+    kicker: `Werkbon · ${v.desc} · ${L.fmtDayYear(v.date)}`,
+    nodes: [
+      backLink('vandaag', 'Vandaag'),
+      client?.notes ? h('div', { class: 'note pre' }, client.notes) : null,
+      client ? h('div', { class: 'row' },
+        h('a', { class: 'btn', href: `#klant/${client.id}` }, 'Klantfiche'),
+        client.phone ? h('a', { class: 'btn', href: telHref(client.phone) }, 'Bellen') : null) : null,
+      time, checks, materials,
+      card(h('h2', null, "Foto's"), photoBlock('before', 'Voor'), photoBlock('after', 'Na')),
+      card(field('Opmerkingen', remarks), locked ? null : field('Datum van het werk', workDate)),
+      summary,
+      !locked ? [
+        btn('Werkbon afsluiten', () => finishVisit(v, workDate.value), 'btn primary big-action'),
+        btn('Deze beurt verwijderen', () => removeVisit(v, () => go('vandaag')), 'btn danger'),
+      ] : billed ? h('a', { class: 'btn primary', href: `#factuur/${v.invoiceId}` }, 'Bekijk de factuur') : [
+        btn('Factuur maken', () => startDraft(v.clientId, [v.id]), 'btn primary big-action'),
+        btn('Werkbon heropenen', () => update(() => { v.status = 'open'; v.invoiceId = null; })),
+        v.invoiceId ? h('a', { class: 'btn', href: `#factuur/${v.invoiceId}` }, 'Bekijk de factuur') : null,
+      ],
+    ],
+  };
+}
+
+/* ---------- Facturen ---------- */
+
+const invoiceStatus = (inv) => (inv.paid ? badge('Betaald', 'ok') : inv.dueDate < today ? badge('Vervallen', 'warn') : badge('Open'));
+
+function manualInvoice() {
+  const clients = activeClients();
+  if (!clients.length) { toast('Voeg eerst een klant toe.'); go('klanten'); return; }
+  const client = select(clients.map((c) => [c.id, c.name]), clients[0].id);
+  dialog('Losse factuur', field('Klant', client), [
+    { label: 'Verder', cls: 'btn primary', run: () => { startDraft(client.value, []); } },
+    { label: 'Annuleren' },
+  ]);
+}
+
+function viewInvoices() {
+  const billable = L.billableVisits(state);
+  const groups = new Map();
+  for (const v of billable) groups.set(v.clientId, [...(groups.get(v.clientId) || []), v]);
+  const invoices = [...state.invoices].reverse();
+  const open = invoices.filter((i) => !i.paid && !i.proef).reduce((t, i) => t + i.totalCents, 0);
+  return {
+    title: 'Facturen',
+    kicker: state.settings.proef ? 'Proefmodus: nog geen geldige facturen' : `Openstaand ${L.euro(open)}`,
+    nodes: [
+      state.draft ? h('a', { class: 'note', href: '#concept' }, `Concept voor ${clientName(state.draft.clientId)}: verder afwerken →`) : null,
+      h('h2', null, 'Te factureren werkbonnen'),
+      groups.size ? [...groups].map(([clientId, visits]) => card(
+        h('strong', null, clientName(clientId)),
+        visits.map((v) => {
+          const box = h('input', {
+            type: 'checkbox', checked: billSelection.has(v.id),
+            onchange: () => { if (box.checked) billSelection.add(v.id); else billSelection.delete(v.id); },
+          });
+          return h('div', { class: 'item' },
+            h('label', { class: 'check grow' }, box, h('span', null, `${L.fmtDay(v.date)} · ${v.desc}`)),
+            h('a', { class: 'btn link', href: `#bon/${v.id}`, 'aria-label': `Werkbon van ${L.fmtDay(v.date)} bekijken` }, 'Bekijk'));
+        }),
+        btn('Factuur maken', () => {
+          const ids = visits.filter((v) => billSelection.has(v.id)).map((v) => v.id);
+          startDraft(clientId, ids.length ? ids : visits.map((v) => v.id));
+        }, 'btn primary'),
+        visits.length > 1 ? muted('Niets aangevinkt = alle werkbonnen van deze klant.') : null)) : muted('Geen afgesloten werkbonnen zonder factuur.'),
+      btn('+ Losse factuur', manualInvoice),
+      h('h2', null, 'Facturen'),
+      invoices.length ? invoices.map((i) => h('a', { class: 'card', href: `#factuur/${i.id}` },
+        h('span', { class: 'between' }, h('strong', null, i.number), invoiceStatus(i)),
+        h('span', null, i.client.name),
+        h('span', { class: 'muted' }, `${L.fmtDate(i.date)} · ${L.euro(i.totalCents)}${i.proef ? ' · proef' : ''}`))) : muted('Nog geen facturen.'),
+    ],
+  };
+}
+
+function peppolWarning(vat) {
+  return vat?.trim() ? h('div', { class: 'note warn no-print' },
+    'Deze klant heeft een btw-nummer. Sinds 2026 moeten facturen tussen btw-plichtige ondernemingen via Peppol verstuurd worden. Dat kan deze app niet: verstuur deze factuur via Odoo of andere Peppol-software.') : null;
+}
+
+function viewDraft() {
+  const draft = state.draft;
+  if (!draft) return notFound('facturen');
+  const client = clientById(draft.clientId);
+  const sums = h('div', { class: 'stack' });
+  const amounts = [];
+  const recalc = () => {
+    const valid = [];
+    draft.lines.forEach((l, i) => {
+      const qty = L.parseDecimal(l.qty);
+      const priceCents = L.parseCents(l.price);
+      const ok = !Number.isNaN(qty) && !Number.isNaN(priceCents);
+      if (ok) valid.push({ qty, priceCents });
+      if (amounts[i]) amounts[i].textContent = ok ? L.euro(L.lineAmount(qty, priceCents)) : '–';
+    });
+    const t = L.totals(valid, draft.vatMode);
+    sums.replaceChildren(
+      h('div', { class: 'between' }, h('span', null, 'Subtotaal'), h('span', null, L.euro(t.subtotalCents))),
+      h('div', { class: 'between' }, h('span', null, `Btw ${t.rate}%`), h('span', null, L.euro(t.vatCents))),
+      h('div', { class: 'between total' }, h('span', null, 'Totaal'), h('span', null, L.euro(t.totalCents))));
+  };
+  const bind = (obj, key) => ({ oninput: (e) => { obj[key] = e.target.value; persist(); recalc(); } });
+  const lines = draft.lines.map((l, i) => {
+    amounts[i] = h('strong', null);
+    return card(
+      field('Omschrijving', input(l.desc, bind(l, 'desc'))),
+      h('div', { class: 'three' },
+        field('Aantal', decimalInput(l.qty, bind(l, 'qty'))),
+        field('Eenheid', input(l.unit, bind(l, 'unit'))),
+        field('Prijs excl. (€)', decimalInput(l.price, bind(l, 'price')))),
+      h('div', { class: 'between' }, amounts[i], btn('Lijn verwijderen', () => update(() => draft.lines.splice(i, 1)), 'btn link')));
+  });
+  recalc();
+  const due = input(draft.dueDate, { type: 'date', onchange: (e) => { draft.dueDate = e.target.value; draft.dueEdited = true; persist(); } });
+  const date = input(draft.date, {
+    type: 'date',
+    onchange: (e) => {
+      draft.date = e.target.value;
+      if (!draft.dueEdited && L.isDate(draft.date)) { draft.dueDate = L.addDays(draft.date, state.settings.paymentDays); due.value = draft.dueDate; }
+      persist();
+    },
+  });
+  const finalise = () => {
+    let number = state.settings.proef ? L.proefNumber(state.settings.proefNext) : '';
+    if (!number && L.isDate(draft.date)) {
+      const year = Number(draft.date.slice(0, 4));
+      number = L.invoiceNumber(year, L.nextSeq(state, year));
+    }
+    confirmDialog('Factuur definitief maken?', `${number ? `De factuur krijgt nummer ${number}. ` : ''}Daarna kan je ze niet meer wijzigen of verwijderen.`, 'Definitief maken', async () => {
+      if (state.draft !== draft) throw new Error('Het concept is ondertussen gewijzigd.');
+      const invoice = L.finaliseInvoice(state, draft);
+      state.draft = null;
+      if (await persist()) {
+        history.replaceState(null, '', '#facturen');
+        go(`factuur/${invoice.id}`);
+      }
+    });
+  };
+  return {
+    title: 'Conceptfactuur',
+    kicker: clientName(draft.clientId),
+    nodes: [
+      backLink('facturen', 'Facturen'),
+      state.settings.proef ? h('div', { class: 'note' }, 'Proefmodus: deze factuur krijgt het stempel PROEF en is niet geldig.') : null,
+      peppolWarning(client?.vat),
+      card(
+        field('Factuurdatum', date),
+        field('Vervaldag', due),
+        draft.visitIds.length ? null : field('Datum van het werk (optioneel)', input(draft.workDate, { type: 'date', ...bind(draft, 'workDate') })),
+        field('Btw', select(L.VAT_MODES, draft.vatMode, { onchange: (e) => update(() => { draft.vatMode = e.target.value; }) }))),
+      lines,
+      btn('+ Lijn toevoegen', () => update(() => draft.lines.push({ desc: '', qty: '1', unit: 'stuk', price: '' }))),
+      card(sums),
+      btn('Factuur definitief maken', finalise, 'btn primary big-action'),
+      btn('Concept verwijderen', () => confirmDialog('Concept verwijderen?', 'De werkbonnen blijven te factureren.', 'Verwijderen', () => {
+        state.draft = null;
+        persist();
+        go('facturen');
+      }, true), 'btn danger'),
+    ],
+  };
+}
+
+function invoiceSheet(inv) {
+  const c = inv.company;
+  const k = inv.client;
+  const lines = (...items) => items.filter(Boolean).map((x) => h('div', null, x));
+  const row = (label, value, cls = '') => h('div', { class: `between ${cls}` }, h('span', null, label), h('span', null, value));
+  return h('article', { class: 'a4' },
+    inv.proef ? h('div', { class: 'watermark' }, 'PROEF – geen geldige factuur') : null,
+    h('header', { class: 'inv-head' },
+      h('div', null, c.logoId ? storedImage(c.logoId, `Logo ${c.name}`) : null),
+      h('div', { class: 'supplier' },
+        h('strong', null, c.name),
+        lines(c.street, [c.zip, c.city].filter(Boolean).join(' '), c.vat && `Btw ${c.vat}`, c.iban && `IBAN ${c.iban}`, c.bic && `BIC ${c.bic}`, c.phone, c.email))),
+    h('div', { class: 'inv-meta' },
+      h('div', null,
+        h('h2', null, 'Factuur'),
+        row('Nummer', inv.number), row('Factuurdatum', L.fmtDate(inv.date)), row('Vervaldag', L.fmtDate(inv.dueDate)),
+        inv.workDates.length ? row('Datum werken', inv.workDates.map(L.fmtDate).join(', ')) : null),
+      h('div', { class: 'customer' },
+        h('strong', null, k.name),
+        lines(k.contact && `t.a.v. ${k.contact}`, k.street, [k.zip, k.city].filter(Boolean).join(' '), k.vat && `Btw ${k.vat}`))),
+    h('table', null,
+      h('thead', null, h('tr', null, ['Omschrijving', 'Aantal', 'Prijs excl.', 'Bedrag'].map((t) => h('th', { scope: 'col' }, t)))),
+      h('tbody', null, inv.lines.map((l) => h('tr', null,
+        h('td', null, l.desc),
+        h('td', null, `${L.decStr(l.qty)} ${l.unit}`),
+        h('td', null, L.euro(l.priceCents)),
+        h('td', null, L.euro(l.amountCents)))))),
+    h('div', { class: 'inv-totals' },
+      row('Subtotaal', L.euro(inv.subtotalCents)),
+      row(`Btw ${inv.rate}%`, L.euro(inv.vatCents)),
+      row('Te betalen', L.euro(inv.totalCents), 'total')),
+    L.VAT_TEXT[inv.vatMode] ? h('p', null, L.VAT_TEXT[inv.vatMode]) : null,
+    h('p', null, `Gelieve ${L.euro(inv.totalCents)} te betalen voor ${L.fmtDate(inv.dueDate)}${c.iban ? ` op ${c.iban}` : ''} met vermelding van de gestructureerde mededeling `, h('strong', null, inv.ogm), '.'),
+    inv.footer ? h('p', { class: 'pre footer' }, inv.footer) : null);
+}
+
+function viewInvoice(id) {
+  const inv = state.invoices.find((i) => i.id === id);
+  if (!inv) return notFound('facturen');
+  return {
+    title: inv.number,
+    kicker: inv.client.name,
+    docTitle: `${inv.number} ${inv.client.name}`,
+    nodes: [
+      backLink('facturen', 'Facturen'),
+      peppolWarning(inv.client.vat),
+      h('div', { class: 'row no-print' },
+        btn('PDF / afdrukken', () => window.print(), 'btn primary'),
+        btn(inv.paid ? 'Toch niet betaald' : 'Markeer als betaald', () => update(() => { inv.paid = inv.paid ? null : today; }))),
+      h('p', { class: 'muted no-print' }, inv.paid ? `Betaald gemarkeerd op ${L.fmtDate(inv.paid)}.` : 'Kies in het afdrukvenster "Bewaar als PDF" om te mailen.'),
+      invoiceSheet(inv),
+    ],
+  };
+}
+
+/* ---------- back-up ---------- */
+
+async function makeBackup() {
+  if (saving) await saving;
+  const photos = await db.allPhotos();
+  const data = { app: 'tuinplanner', version: 1, exportedAt: today, state: { ...state, settings: { ...state.settings, lastBackup: today } }, photos };
+  const file = new File([JSON.stringify(data)], `tuinplanner-backup-${today}.json`, { type: 'application/json' });
+  const saved = () => update(() => { state.settings.lastBackup = today; });
+  const download = () => {
+    const url = URL.createObjectURL(file);
+    const a = h('a', { href: url, download: file.name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    saved();
+  };
+  const actions = [{ label: 'Download', cls: 'btn primary', run: download }];
+  // Sharing needs a fresh tap, hence this second step.
+  if (navigator.canShare?.({ files: [file] })) {
+    actions.push({
+      label: 'Delen / bewaren in Bestanden', async run() {
+        try {
+          await navigator.share({ files: [file] });
+          saved();
+        } catch (err) {
+          if (err.name === 'AbortError') return false;
+          throw new Error('Delen lukt niet, gebruik Download.');
+        }
+        return true;
+      },
+    });
+  }
+  actions.push({ label: 'Annuleren' });
+  dialog('Back-up klaar', h('p', null, `${file.name} (${L.decStr(Math.round(file.size / 104857.6) / 10)} MB). Bewaar het buiten dit toestel, bv. in je cloudopslag.`), actions);
+}
+
+async function restoreBackup(file) {
+  let parsed;
+  try {
+    parsed = JSON.parse(await file.text());
+  } catch {
+    throw new Error('Dit is geen geldige back-up (geen leesbaar JSON-bestand).');
+  }
+  const backup = L.readBackup(parsed);
+  const n = backup.state;
+  confirmDialog('Alles overschrijven?', `De back-up bevat ${n.clients.length} klanten en ${n.invoices.length} facturen. Alle gegevens op dit toestel worden vervangen (nu: ${state.clients.length} klanten, ${state.invoices.length} facturen).`, 'Terugzetten', async () => {
+    await db.replaceAll(n, backup.photos);
+    await reload();
+    toast('Back-up teruggezet.');
+  }, true);
+}
+
+/* ---------- Meer ---------- */
+
+const COMPANY_FIELDS = [
+  ['name', 'Bedrijfsnaam'], ['street', 'Straat en nummer'], ['zip', 'Postcode'], ['city', 'Gemeente'], ['vat', 'Btw-nummer'],
+  ['iban', 'IBAN'], ['bic', 'BIC'], ['phone', 'Telefoon', { type: 'tel' }], ['email', 'E-mail', { type: 'email' }],
+];
+
+function materialDialog(material) {
+  const name = input(material?.name);
+  const unit = input(material?.unit || 'stuk');
+  const price = decimalInput(material ? L.centsStr(material.priceCents) : '');
+  dialog(material ? 'Materiaal bewerken' : 'Nieuw materiaal', h('div', { class: 'stack' },
+    field('Naam', name), field('Eenheid', unit), field('Prijs per eenheid, excl. btw (€)', price)), [
+    {
+      label: 'Bewaren', cls: 'btn primary', run() {
+        const priceCents = L.parseCents(price.value);
+        if (!name.value.trim()) throw new Error('Vul een naam in.');
+        if (Number.isNaN(priceCents)) throw new Error('Vul een geldige prijs in.');
+        const data = { name: name.value.trim(), unit: unit.value.trim(), priceCents };
+        update(() => {
+          if (material) Object.assign(material, data);
+          else state.settings.materials.push({ id: L.newId('m'), ...data });
+        });
+      },
+    },
+    { label: 'Annuleren' },
+  ]);
+}
+
+async function setLogo(file) {
+  if (!['image/png', 'image/jpeg', 'image/svg+xml'].includes(file.type)) throw new Error('Kies een PNG-, JPG- of SVG-bestand.');
+  const data = await downscale(file, 600, 'image/png');
+  const id = L.newId('logo');
+  await db.putPhoto(id, data);
+  await dropLogo(id);
+}
+
+/** Switches the logo; the old one stays stored while an invoice uses it. */
+async function dropLogo(nextId) {
+  const old = state.settings.logoId;
+  state.settings.logoId = nextId;
+  if (await persist() && old && !state.invoices.some((i) => i.company.logoId === old)) await db.deletePhotos([old]);
+  render();
+}
+
+function viewSettings() {
+  const s = state.settings;
+  const company = Object.fromEntries(COMPANY_FIELDS.map(([key, , attrs]) => [key, input(s.company[key], attrs)]));
+  const year = Number(today.slice(0, 4));
+  const rate = decimalInput(L.centsStr(s.rateCents));
+  const days = input(String(s.paymentDays), { inputmode: 'numeric' });
+  const vat = select(L.VAT_MODES, s.vatMode);
+  const footer = textarea(s.footer);
+  const next = input(String(L.nextSeq(state, year)), { inputmode: 'numeric' });
+
+  const saveCompany = () => {
+    const data = Object.fromEntries(COMPANY_FIELDS.map(([key]) => [key, company[key].value.trim()]));
+    // Unchanged example data keeps its flag, so it can never end up on a real invoice.
+    const changed = ['name', 'vat', 'iban'].every((key) => data[key] !== s.company[key]);
+    update(() => {
+      s.company = { ...data, example: s.company.example && !changed };
+      s.welcomed = true;
+    });
+    toast(s.company.example ? 'Bewaard. Vervang ook naam, btw-nummer en IBAN van het voorbeeld.' : 'Bedrijfsgegevens bewaard.');
+  };
+  const saveInvoicing = () => {
+    const cents = L.parseCents(rate.value);
+    const term = L.parseDecimal(days.value);
+    const seq = L.parseDecimal(next.value);
+    try {
+      if (!(cents >= 0)) throw new Error('Vul een geldig uurtarief in.');
+      if (!Number.isInteger(term) || term < 0 || term > 365) throw new Error('Vul een betaaltermijn in dagen in.');
+      if (seq !== L.nextSeq(state, year)) L.setNextSeq(state, year, seq);
+    } catch (err) {
+      toast(err.message);
+      return;
+    }
+    update(() => Object.assign(s, { rateCents: cents, paymentDays: term, vatMode: vat.value, footer: footer.value.trim() }));
+    toast('Instellingen bewaard.');
+  };
+  const proef = h('input', {
+    type: 'checkbox', checked: s.proef,
+    onchange: () => {
+      if (proef.checked) { update(() => { s.proef = true; }); return; }
+      proef.checked = true;
+      confirmDialog('Proefmodus uitzetten?', `Vanaf nu maak je echte facturen, genummerd vanaf ${L.invoiceNumber(year, L.nextSeq(state, year))}. Controleer eerst je gegevens, het volgende nummer en de btw-keuze. Werkbonnen die enkel op een proeffactuur staan, kan je opnieuw factureren.`, 'Uitzetten', () => update(() => { s.proef = false; }));
+    },
+  });
+  const restore = fileButton('Back-up terugzetten', { accept: '.json,application/json' }, restoreBackup);
+  const example = () => {
+    const load = () => { update(() => L.addExampleData(state, today)); toast('Voorbeeldgegevens toegevoegd.'); };
+    if (state.clients.length) confirmDialog('Voorbeeldgegevens toevoegen?', 'Er komen 4 voorbeeldklanten bij je bestaande klanten.', 'Toevoegen', load);
+    else load();
+  };
+  const wipe = () => confirmDialog('Alles wissen?', 'Alle klanten, planning, werkbonnen, facturen, foto\'s en instellingen op dit toestel worden definitief gewist. Maak eerst een back-up.', 'Alles wissen', async () => {
+    await db.replaceAll(L.defaultState(), {});
+    billSelection = new Set();
+    await reload();
+    go('vandaag');
+  }, true);
+
+  return {
+    title: 'Meer',
+    kicker: 'Instellingen en back-up',
+    nodes: [
+      card(h('h2', null, 'Bedrijfsgegevens'),
+        s.company.example ? h('div', { class: 'note' }, 'Dit zijn voorbeeldgegevens.') : null,
+        COMPANY_FIELDS.map(([key, label]) => field(label, company[key])),
+        btn('Bedrijfsgegevens bewaren', saveCompany, 'btn primary')),
+      card(h('h2', null, 'Logo'),
+        s.logoId ? h('div', { class: 'logo-preview' }, storedImage(s.logoId, 'Huidig logo')) : muted('Nog geen logo.'),
+        fileButton(s.logoId ? 'Ander logo kiezen' : 'Logo kiezen', { accept: 'image/png,image/jpeg,image/svg+xml' }, setLogo),
+        s.logoId ? btn('Logo verwijderen', () => dropLogo(null), 'btn danger') : null),
+      card(h('h2', null, 'Facturatie'),
+        field('Uurtarief excl. btw (€)', rate),
+        field('Betaaltermijn (dagen)', days),
+        field('Standaard btw', vat),
+        field(`Volgend factuurnummer voor ${year}`, next, 'Alleen aanpassen om verder te nummeren na een ander programma. Sla je nummers over, dan zit er een gat in je reeks.'),
+        field('Voettekst op de factuur (optioneel)', footer),
+        btn('Facturatie bewaren', saveInvoicing, 'btn primary')),
+      card(h('h2', null, 'Materiaal'),
+        s.materials.map((m, i) => h('div', { class: 'item' },
+          btn(`${m.name} · ${L.euro(m.priceCents)} per ${m.unit}`, () => materialDialog(m), 'chip grow', { 'aria-label': `${m.name} bewerken` }),
+          btn('×', () => confirmDialog('Materiaal verwijderen?', m.name, 'Verwijderen', () => update(() => s.materials.splice(i, 1)), true), 'btn step', { 'aria-label': `${m.name} verwijderen` }))),
+        btn('+ Materiaal', () => materialDialog(null))),
+      card(h('h2', null, 'Proefmodus'),
+        h('label', { class: 'check' }, proef, h('span', null, 'Proefmodus aan (facturen zijn niet geldig)'))),
+      card(h('h2', null, 'Back-up'),
+        h('p', null, s.lastBackup ? `Laatste back-up: ${L.fmtDate(s.lastBackup)}` : 'Nog geen back-up gemaakt.'),
+        s.lastBackup && L.diffDays(s.lastBackup, today) > 7 ? h('div', { class: 'note warn' }, 'Ouder dan 7 dagen: maak een nieuwe.') : null,
+        btn('Back-up maken', makeBackup, 'btn primary'),
+        restore),
+      card(h('h2', null, 'Gegevens'),
+        btn('Voorbeeldgegevens laden', example),
+        btn('Alles wissen', wipe, 'btn danger')),
+    ],
+  };
+}
+
+/* ---------- start ---------- */
+
+async function start() {
+  try {
+    const stored = await db.load();
+    state = stored ? L.normalizeState(stored) : L.defaultState();
+  } catch (err) {
+    $main.replaceChildren(h('div', { class: 'note warn' }, `De opslag van de browser is niet beschikbaar (${err?.message || 'onbekende fout'}). Gebruik geen privévenster.`));
+    return;
+  }
+  navigator.storage?.persist?.().catch(() => {});
+  ensureVisits();
+  window.addEventListener('hashchange', () => {
+    closeDialogs();
+    selectedVisit = null;
+    render();
+  });
+  setInterval(() => {
+    const el = document.getElementById('timer');
+    if (el && state.timer) el.textContent = elapsedText();
+  }, 1000);
+  // Coming back to the app: pick up a new day or changes from another window.
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState !== 'visible' || document.querySelector('dialog')) return;
+    const stored = await db.load();
+    const changed = stored && stored.rev !== state.rev && !saving;
+    const now = L.todayStr();
+    if (now !== today) {
+      if (weekStart === L.startOfWeek(today)) weekStart = L.startOfWeek(now);
+      today = now;
+    } else if (!changed) return;
+    if (changed) state = L.normalizeState(stored);
+    ensureVisits();
+    render();
+  });
+  render();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+
+start();

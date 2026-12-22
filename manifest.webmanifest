@@ -1,0 +1,14 @@
+{
+  "name": "Tuinplanner",
+  "short_name": "Tuinplanner",
+  "lang": "nl-BE",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f2f4f0",
+  "theme_color": "#24492f",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

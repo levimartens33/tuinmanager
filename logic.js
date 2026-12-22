@@ -1,0 +1,495 @@
+// Pure functions: dates, recurrence, money, VAT, structured communication, invoices.
+// No DOM, no storage. Dates are local 'YYYY-MM-DD' strings; money is integer cents.
+
+export const DAY_NAMES = ['ma', 'di', 'wo', 'do', 'vr', 'za', 'zo'];
+export const DAY_LONG = ['Maandag', 'Dinsdag', 'Woensdag', 'Donderdag', 'Vrijdag', 'Zaterdag', 'Zondag'];
+export const MONTH_NAMES = ['jan', 'feb', 'mrt', 'apr', 'mei', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dec'];
+export const FREQS = [
+  ['w1', 'Wekelijks'], ['w2', 'Om de 2 weken'], ['w3', 'Om de 3 weken'], ['w4', 'Om de 4 weken'],
+  ['q', 'Per kwartaal'], ['h', '2x per jaar'],
+];
+export const VAT_MODES = [
+  ['21', '21% btw'], ['6', '6% btw'], ['reverse', 'Btw verlegd'], ['small', 'Vrijstelling kleine onderneming'],
+];
+export const VAT_TEXT = {
+  reverse: 'Btw verlegd – artikel 20 KB nr. 1',
+  small: 'Bijzondere vrijstellingsregeling kleine ondernemingen',
+};
+export const HORIZON_DAYS = 70;
+
+let idSeq = 0;
+export function newId(prefix) {
+  idSeq += 1;
+  return `${prefix}_${Date.now().toString(36)}${idSeq.toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/* ---------- dates ---------- */
+
+const pad = (n, w = 2) => String(n).padStart(w, '0');
+
+export function todayStr(d = new Date()) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+// Calendar arithmetic runs on UTC timestamps so daylight saving never shifts a day.
+const toUtc = (s) => {
+  const [y, m, d] = s.split('-').map(Number);
+  return Date.UTC(y, m - 1, d);
+};
+const fromUtc = (t) => {
+  const d = new Date(t);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+};
+
+export function isDate(s) {
+  return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && fromUtc(toUtc(s)) === s;
+}
+export const addDays = (s, n) => fromUtc(toUtc(s) + n * 86400000);
+export const diffDays = (a, b) => Math.round((toUtc(b) - toUtc(a)) / 86400000);
+/** 0 = monday ... 6 = sunday */
+export const weekday = (s) => (new Date(toUtc(s)).getUTCDay() + 6) % 7;
+export const startOfWeek = (s) => addDays(s, -weekday(s));
+
+/** n months later, same day of month, clamped to the end of shorter months. */
+export function addMonths(s, n) {
+  const [y, m, d] = s.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m - 1 + n + 1, 0)).getUTCDate();
+  return fromUtc(Date.UTC(y, m - 1 + n, Math.min(d, last)));
+}
+
+/** Next working day: monday to saturday. */
+export function nextWorkday(s) {
+  const n = addDays(s, 1);
+  return weekday(n) === 6 ? addDays(n, 1) : n;
+}
+
+export const fmtDay = (s) => `${DAY_NAMES[weekday(s)]} ${Number(s.slice(8))} ${MONTH_NAMES[Number(s.slice(5, 7)) - 1]}`;
+export const fmtDayYear = (s) => `${fmtDay(s)} ${s.slice(0, 4)}`;
+export const fmtDate = (s) => (isDate(s) ? `${s.slice(8)}/${s.slice(5, 7)}/${s.slice(0, 4)}` : '');
+
+/* ---------- recurrence ---------- */
+
+/** Dates on which a recurring task falls, within [from, to]. */
+export function taskSlots(task, from, to) {
+  const out = [];
+  if (!isDate(task.start) || !isDate(from) || !isDate(to)) return out;
+  const months = new Set(task.months);
+  const weeks = /^w([1-4])$/.exec(task.freq);
+  const monthStep = task.freq === 'q' ? 3 : task.freq === 'h' ? 6 : 0;
+  if (!weeks && !monthStep) return out;
+  let k = 0;
+  if (weeks) {
+    const step = Number(weeks[1]) * 7;
+    k = Math.max(0, Math.ceil(diffDays(task.start, from) / step));
+    for (;; k++) {
+      const d = addDays(task.start, k * step);
+      if (d > to) break;
+      if (d >= from && months.has(Number(d.slice(5, 7)))) out.push(d);
+    }
+  } else {
+    for (;; k++) {
+      const d = addMonths(task.start, k * monthStep);
+      if (d > to) break;
+      if (d >= from && months.has(Number(d.slice(5, 7)))) out.push(d);
+    }
+  }
+  return out;
+}
+
+const checklistFor = (task) =>
+  (task.checklist && task.checklist.length ? task.checklist : [task.desc]).map((text) => ({ text, done: false }));
+
+export function makeVisit(fields) {
+  return {
+    id: newId('v'), taskId: null, slot: null, clientId: '', desc: '', date: '', hours: 1,
+    billing: 'fixed', priceCents: 0, status: 'open', touched: false, minutes: 0,
+    checklist: [], materials: [], photos: { before: [], after: [] }, remarks: '', invoiceId: null,
+    ...fields,
+  };
+}
+
+/**
+ * Adds missing visits for all recurring tasks up to `until`. A visit is identified by task + slot
+ * date, so a moved, finished or deleted visit (kept as tombstone) is never generated again.
+ */
+export function generateVisits(state, today, until) {
+  const end = until && until > addDays(today, HORIZON_DAYS) ? until : addDays(today, HORIZON_DAYS);
+  const known = new Set(state.visits.filter((v) => v.taskId).map((v) => `${v.taskId}|${v.slot}`));
+  const active = new Set(state.clients.filter((c) => !c.archived).map((c) => c.id));
+  let added = 0;
+  for (const task of state.tasks) {
+    if (!active.has(task.clientId)) continue;
+    for (const slot of taskSlots(task, task.since || today, end)) {
+      const key = `${task.id}|${slot}`;
+      if (known.has(key)) continue;
+      known.add(key);
+      state.visits.push(makeVisit({
+        id: `v_${task.id}_${slot}`, taskId: task.id, slot, date: slot, clientId: task.clientId,
+        desc: task.desc, hours: task.hours, billing: task.billing, priceCents: task.priceCents,
+        checklist: checklistFor(task),
+      }));
+      added++;
+    }
+  }
+  return added;
+}
+
+/** After editing a task: only future visits that were never touched are replaced. */
+export function regenerateTask(state, taskId, today) {
+  const task = state.tasks.find((t) => t.id === taskId);
+  if (!task) return;
+  task.since = today;
+  state.visits = state.visits.filter(
+    (v) => !(v.taskId === taskId && v.status === 'open' && !v.touched && v.date >= today),
+  );
+  generateVisits(state, today);
+}
+
+/** Removes a task and its unfinished visits without registered work. */
+export function removeTask(state, taskId) {
+  state.tasks = state.tasks.filter((t) => t.id !== taskId);
+  state.visits = state.visits.filter((v) => !(v.taskId === taskId && v.status !== 'done' && !hasWork(v)));
+}
+
+export const hasWork = (v) =>
+  v.minutes > 0 || v.materials.length > 0 || v.photos.before.length > 0 || v.photos.after.length > 0
+  || v.remarks !== '' || v.checklist.some((c) => c.done);
+
+export function moveVisit(visit, date) {
+  if (!isDate(date) || visit.status !== 'open') return false;
+  visit.date = date;
+  visit.touched = true;
+  return true;
+}
+
+/** Keeps a tombstone so the slot is not generated again. Returns photo ids to delete. */
+export function deleteVisit(visit) {
+  const photos = [...visit.photos.before, ...visit.photos.after];
+  Object.assign(visit, {
+    status: 'deleted', touched: true, minutes: 0, checklist: [], materials: [],
+    photos: { before: [], after: [] }, remarks: '',
+  });
+  return photos;
+}
+
+export const openVisitsOn = (state, date) => state.visits.filter((v) => v.status === 'open' && v.date === date);
+
+export function rainMove(state, today) {
+  const to = nextWorkday(today);
+  const moves = openVisitsOn(state, today).map((v) => {
+    const move = { id: v.id, from: v.date, touched: v.touched };
+    moveVisit(v, to);
+    return move;
+  });
+  return moves.length ? { date: today, to, moves } : null;
+}
+
+export function undoRain(state, rain) {
+  for (const m of rain.moves) {
+    const v = state.visits.find((x) => x.id === m.id);
+    if (v && v.status === 'open' && v.date === rain.to) {
+      v.date = m.from;
+      v.touched = m.touched || hasWork(v);
+    }
+  }
+}
+
+/** Timer time counts in started quarter hours; under a minute counts as a mis-tap. */
+export const timerMinutes = (ms) => (ms < 60000 ? 0 : Math.ceil(ms / 900000) * 15);
+
+/* ---------- money ---------- */
+
+/** Accepts '1.234,50', '12,5' and '12.5'. Returns NaN for anything else. */
+export function parseDecimal(input) {
+  let s = String(input ?? '').replace(/[\s€]/g, '');
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  if (!/^-?(\d+(\.\d*)?|\.\d+)$/.test(s)) return NaN;
+  return Number(s);
+}
+
+// Half away from zero; toFixed(6) removes binary noise such as 100.49999999999999.
+export function roundHalf(x) {
+  const r = Math.round(Number(Math.abs(x).toFixed(6)));
+  return x < 0 && r !== 0 ? -r : r;
+}
+
+export function parseCents(input) {
+  const n = parseDecimal(input);
+  return Number.isNaN(n) ? NaN : roundHalf(n * 100);
+}
+
+/** Quantity is limited to 3 decimals. */
+export const lineAmount = (qty, priceCents) => roundHalf((roundHalf(qty * 1000) * priceCents) / 1000);
+
+export const vatRate = (mode) => (mode === '21' ? 21 : mode === '6' ? 6 : 0);
+
+export function totals(lines, mode) {
+  const subtotalCents = lines.reduce((t, l) => t + lineAmount(l.qty, l.priceCents), 0);
+  const rate = vatRate(mode);
+  const vatCents = roundHalf((subtotalCents * rate) / 100);
+  return { rate, subtotalCents, vatCents, totalCents: subtotalCents + vatCents };
+}
+
+export function euro(cents) {
+  const a = Math.abs(cents);
+  const whole = String(Math.floor(a / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${cents < 0 ? '-' : ''}€ ${whole},${pad(a % 100)}`;
+}
+export const decStr = (n) => String(Math.round(n * 1000) / 1000).replace('.', ',');
+export const centsStr = (c) => (c / 100).toFixed(2).replace('.', ',');
+
+/* ---------- numbering ---------- */
+
+export function structuredComm(year, seq) {
+  const base = `${pad(year, 4)}${pad(seq, 6)}`;
+  const check = Number(base) % 97 || 97;
+  const all = base + pad(check);
+  return `+++${all.slice(0, 3)}/${all.slice(3, 7)}/${all.slice(7)}+++`;
+}
+
+export const invoiceNumber = (year, seq) => `${year}-${pad(seq, 3)}`;
+export const proefNumber = (seq) => `PROEF-${pad(seq, 3)}`;
+
+const maxSeq = (state, year) =>
+  state.invoices.reduce((m, i) => (!i.proef && i.year === year ? Math.max(m, i.seq) : m), 0);
+
+export const nextSeq = (state, year) => Math.max(state.settings.counters[year] || 1, maxSeq(state, year) + 1);
+
+export function setNextSeq(state, year, n) {
+  if (!Number.isInteger(n) || n < 1 || n > 999999) throw new Error('Geef een geheel getal vanaf 1.');
+  const max = maxSeq(state, year);
+  if (n <= max) throw new Error(`Nummer ${invoiceNumber(year, max)} bestaat al. Kies minstens ${max + 1}.`);
+  state.settings.counters[year] = n;
+}
+
+/* ---------- invoices ---------- */
+
+/** Done and not on a real invoice. Proef invoices release their werkbon once proefmodus is off. */
+export function isBillable(state, visit) {
+  if (visit.status !== 'done') return false;
+  if (!visit.invoiceId) return true;
+  const inv = state.invoices.find((i) => i.id === visit.invoiceId);
+  return !inv || (inv.proef && !state.settings.proef);
+}
+
+export const billableVisits = (state) =>
+  state.visits.filter((v) => isBillable(state, v)).sort((a, b) => a.date.localeCompare(b.date));
+
+export function linesFromVisits(state, visits) {
+  const lines = [];
+  for (const v of visits) {
+    const when = fmtDate(v.date);
+    if (v.billing === 'hourly') {
+      lines.push({
+        desc: `${v.desc} – werkuren (${when})`, qty: decStr(v.minutes / 60), unit: 'uur',
+        price: centsStr(v.priceCents),
+      });
+    } else {
+      lines.push({ desc: `${v.desc} (${when})`, qty: '1', unit: 'beurt', price: centsStr(v.priceCents) });
+    }
+    for (const m of v.materials) {
+      lines.push({ desc: m.name, qty: decStr(m.qty), unit: m.unit, price: centsStr(m.priceCents) });
+    }
+  }
+  return lines;
+}
+
+export function makeDraft(state, clientId, visitIds, today) {
+  const visits = visitIds.map((id) => state.visits.find((v) => v.id === id)).filter(Boolean)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  return {
+    clientId,
+    visitIds: visits.map((v) => v.id),
+    date: today,
+    dueDate: addDays(today, state.settings.paymentDays),
+    dueEdited: false,
+    workDate: '',
+    vatMode: state.settings.vatMode,
+    lines: visits.length ? linesFromVisits(state, visits) : [{ desc: '', qty: '1', unit: 'stuk', price: '' }],
+  };
+}
+
+export function parseLines(draftLines) {
+  return draftLines
+    .filter((l) => l.desc.trim() || String(l.price).trim())
+    .map((l, i) => {
+      const qty = parseDecimal(l.qty);
+      const priceCents = parseCents(l.price);
+      if (!l.desc.trim()) throw new Error(`Lijn ${i + 1}: vul een omschrijving in.`);
+      if (Number.isNaN(qty)) throw new Error(`Lijn ${i + 1}: het aantal is geen geldig getal.`);
+      if (Number.isNaN(priceCents)) throw new Error(`Lijn ${i + 1}: de prijs is geen geldig getal.`);
+      return { desc: l.desc.trim(), qty, unit: l.unit.trim(), priceCents, amountCents: lineAmount(qty, priceCents) };
+    });
+}
+
+/** Turns the draft into a numbered invoice with snapshots. Throws (without changes) if invalid. */
+export function finaliseInvoice(state, draft) {
+  const { settings } = state;
+  const proef = settings.proef;
+  const client = state.clients.find((c) => c.id === draft.clientId);
+  if (!client) throw new Error('Kies een klant.');
+  if (!isDate(draft.date)) throw new Error('Kies een factuurdatum.');
+  if (!isDate(draft.dueDate) || draft.dueDate < draft.date) throw new Error('De vervaldag kan niet voor de factuurdatum liggen.');
+  const lines = parseLines(draft.lines);
+  if (!lines.length) throw new Error('Voeg minstens één lijn toe.');
+  if (draft.vatMode === 'reverse' && !client.vat.trim()) throw new Error('Btw verlegd kan enkel als de klant een btw-nummer heeft.');
+  const visits = draft.visitIds.map((id) => state.visits.find((v) => v.id === id));
+  if (visits.some((v) => !v || v.clientId !== client.id || !isBillable(state, v))) {
+    throw new Error('Een werkbon in dit concept is niet meer beschikbaar. Verwijder het concept en begin opnieuw.');
+  }
+  const year = Number(draft.date.slice(0, 4));
+  if (!proef) {
+    const c = settings.company;
+    if (c.example) throw new Error('De bedrijfsgegevens zijn nog voorbeeldgegevens. Vul je eigen gegevens in bij Meer.');
+    if (![c.name, c.street, c.zip, c.city, c.vat, c.iban].every((x) => x.trim())) {
+      throw new Error('Vul eerst naam, adres, btw-nummer en IBAN in bij Meer.');
+    }
+    if (![client.street, client.zip, client.city].every((x) => x.trim())) throw new Error('Vul eerst het adres van de klant in.');
+    const last = state.invoices.filter((i) => !i.proef).reduce((m, i) => (i.date > m ? i.date : m), '');
+    if (draft.date < last) throw new Error(`De factuurdatum kan niet vroeger zijn dan je laatste factuur (${fmtDate(last)}).`);
+  }
+  const seq = proef ? settings.proefNext : nextSeq(state, year);
+  const workDates = [...new Set(visits.map((v) => v.date))].sort();
+  if (!workDates.length && isDate(draft.workDate)) workDates.push(draft.workDate);
+  const { example, ...company } = settings.company;
+  const invoice = {
+    id: newId('f'),
+    proef,
+    year,
+    seq,
+    number: proef ? proefNumber(seq) : invoiceNumber(year, seq),
+    // Proef invoices use their own range so their reference never matches a real one.
+    ogm: structuredComm(proef ? 9999 : year, seq),
+    date: draft.date,
+    dueDate: draft.dueDate,
+    workDates,
+    company: { ...company, logoId: settings.logoId },
+    client: {
+      id: client.id, name: client.name, contact: client.contact, street: client.street,
+      zip: client.zip, city: client.city, vat: client.vat,
+    },
+    lines,
+    vatMode: draft.vatMode,
+    ...totals(lines, draft.vatMode),
+    footer: settings.footer,
+    visitIds: [...draft.visitIds],
+    paid: null,
+  };
+  if (proef) settings.proefNext = seq + 1;
+  else settings.counters[year] = seq + 1;
+  state.invoices.push(invoice);
+  for (const v of visits) v.invoiceId = invoice.id;
+  return invoice;
+}
+
+/* ---------- state and backup ---------- */
+
+export function defaultState() {
+  return {
+    version: 1,
+    rev: 0,
+    settings: {
+      company: { name: '', street: '', zip: '', city: '', vat: '', iban: '', bic: '', phone: '', email: '', example: false },
+      logoId: null,
+      rateCents: 4500,
+      paymentDays: 14,
+      vatMode: '21',
+      footer: '',
+      counters: {},
+      proef: true,
+      proefNext: 1,
+      materials: [],
+      lastBackup: null,
+      welcomed: false,
+    },
+    clients: [], tasks: [], visits: [], invoices: [],
+    draft: null, timer: null, rain: null,
+  };
+}
+
+const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+
+// Keeps the value only when it has the same type as the default.
+function fill(def, raw) {
+  const out = { ...def };
+  if (!isObj(raw)) return out;
+  for (const key of Object.keys(raw)) {
+    if (key === '__proto__') continue;
+    if (!(key in def) || def[key] === null) out[key] = raw[key];
+    else if (Array.isArray(def[key])) out[key] = Array.isArray(raw[key]) ? raw[key] : def[key];
+    else if (isObj(def[key])) out[key] = isObj(raw[key]) ? { ...def[key], ...raw[key] } : def[key];
+    else if (typeof raw[key] === typeof def[key]) out[key] = raw[key];
+  }
+  return out;
+}
+
+const CLIENT = { id: '', name: '', contact: '', street: '', zip: '', city: '', phone: '', email: '', vat: '', notes: '', archived: false };
+const TASK = { id: '', clientId: '', desc: '', freq: 'w2', months: [], start: '', since: '', hours: 1, billing: 'fixed', priceCents: 0, checklist: [] };
+
+export function normalizeState(raw) {
+  const base = defaultState();
+  const s = fill(base, raw);
+  s.settings = fill(base.settings, raw?.settings);
+  s.settings.company = fill(base.settings.company, raw?.settings?.company);
+  s.clients = s.clients.filter(isObj).map((c) => fill(CLIENT, c));
+  s.tasks = s.tasks.filter(isObj).map((t) => fill(TASK, t));
+  s.visits = s.visits.filter(isObj).map((v) => {
+    const out = fill(makeVisit({ id: '' }), v);
+    out.photos = { before: out.photos.before || [], after: out.photos.after || [] };
+    return out;
+  });
+  return s;
+}
+
+/** Validates a parsed backup file. Returns { state, photos } or throws. */
+export function readBackup(data) {
+  const fail = (why) => { throw new Error(`Dit is geen geldige back-up (${why}).`); };
+  if (!isObj(data) || data.app !== 'tuinplanner') fail('niet van deze app');
+  if (data.version !== 1) fail('onbekende versie');
+  const s = data.state;
+  if (!isObj(s) || !isObj(s.settings) || !isObj(s.settings.company)) fail('instellingen ontbreken');
+  for (const key of ['clients', 'tasks', 'visits', 'invoices']) {
+    if (!Array.isArray(s[key]) || !s[key].every((x) => isObj(x) && typeof x.id === 'string')) fail(`${key} beschadigd`);
+  }
+  if (!s.invoices.every((i) => typeof i.number === 'string' && Array.isArray(i.lines) && i.lines.every(isObj)
+    && isObj(i.company) && isObj(i.client) && Array.isArray(i.workDates) && Array.isArray(i.visitIds)
+    && isDate(i.date) && Number.isInteger(i.totalCents))) fail('factuur beschadigd');
+  if (!s.visits.every((v) => isDate(v.date))) fail('planning beschadigd');
+  const photos = isObj(data.photos) ? data.photos : {};
+  if (!Object.values(photos).every((p) => typeof p === 'string' && /^data:image\/(png|jpeg);base64,/.test(p))) fail('foto beschadigd');
+  return { state: normalizeState(s), photos };
+}
+
+/* ---------- example data ---------- */
+
+export function addExampleData(state, today) {
+  const s = state.settings;
+  if (!s.company.name) {
+    s.company = {
+      name: 'Tuinen Voorbeeld', street: 'Dorpsstraat 1', zip: '1755', city: 'Gooik', vat: 'BE 0000.000.000',
+      iban: 'BE68 5390 0754 7034', bic: '', phone: '0470 00 00 00', email: 'info@voorbeeld.be', example: true,
+    };
+  }
+  if (!s.materials.length) {
+    s.materials = [
+      { id: newId('m'), name: 'Meststof', unit: 'zak', priceCents: 2400 },
+      { id: newId('m'), name: 'Groenafval afvoeren', unit: 'aanhanger', priceCents: 3500 },
+      { id: newId('m'), name: 'Boomschors', unit: 'zak', priceCents: 800 },
+    ];
+  }
+  const all = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+  const mon = startOfWeek(today);
+  const examples = [
+    ['Fam. Peeters', 'Gooik', 'Hond loopt los: eerst aanbellen.', 'Gazon maaien en kanten steken', 'w2', 1.5, 'fixed', 7500, today, ['Gazon gemaaid', 'Kanten gestoken', 'Terras afgeblazen']],
+    ['Marc De Smet', 'Pepingen', 'Sleutel van het tuinhuis onder de bloempot.', 'Haag snoeien', 'h', 3, 'hourly', s.rateCents, today, ['Haag gesnoeid', 'Snoeiafval geladen']],
+    ['Praktijk Van Damme', 'Lennik', 'Niet voor de ingang parkeren.', 'Onderhoud voortuin', 'w4', 2, 'fixed', 9000, addDays(mon, 8), []],
+    ['VME Parkzicht', 'Halle', '', 'Groenonderhoud', 'w2', 6, 'fixed', 27000, addDays(mon, 9), []],
+  ];
+  examples.forEach(([name, city, notes, desc, freq, hours, billing, priceCents, start, checklist], i) => {
+    const clientId = newId('c');
+    state.clients.push({ ...CLIENT, id: clientId, name: `${name} (voorbeeld)`, street: `Voorbeeldstraat ${i + 2}`, zip: '1755', city, phone: `0470 00 00 0${i + 1}`, notes });
+    state.tasks.push({ ...TASK, id: newId('t'), clientId, desc, freq, months: [...all], start, since: today, hours, billing, priceCents, checklist });
+  });
+  s.welcomed = true;
+  generateVisits(state, today);
+}

@@ -1,0 +1,216 @@
+process.env.TZ = 'Europe/Brussels';
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as L from './logic.js';
+
+const ALL = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+const slots = (start, freq, from, to, months = ALL) => L.taskSlots({ start, freq, months }, from, to);
+
+function stateWithTask(today, extra = {}) {
+  const s = L.defaultState();
+  s.clients.push({ id: 'c1', name: 'Klant', contact: '', street: 'A 1', zip: '1000', city: 'Brussel', vat: '', phone: '', archived: false });
+  s.tasks.push({ id: 't1', clientId: 'c1', desc: 'Maaien', freq: 'w1', months: ALL, start: today, since: today, hours: 1, billing: 'fixed', priceCents: 7500, checklist: [], ...extra });
+  L.generateVisits(s, today);
+  return s;
+}
+const dates = (s) => s.visits.filter((v) => v.status !== 'deleted').map((v) => v.date).sort();
+
+test('local date string, also just after midnight', () => {
+  assert.equal(L.todayStr(new Date(2027, 0, 1, 0, 30)), '2027-01-01');
+  assert.equal(L.todayStr(new Date(2027, 2, 28, 23, 59)), '2027-03-28');
+});
+
+test('date arithmetic across DST and year boundaries', () => {
+  assert.equal(L.addDays('2027-03-27', 1), '2027-03-28');
+  assert.equal(L.addDays('2027-03-28', 1), '2027-03-29');
+  assert.equal(L.addDays('2027-10-31', 1), '2027-11-01');
+  assert.equal(L.addDays('2026-12-31', 1), '2027-01-01');
+  assert.equal(L.diffDays('2027-03-22', '2027-03-29'), 7);
+  assert.equal(L.addMonths('2027-11-30', 3), '2028-02-29');
+  assert.equal(L.weekday('2027-04-05'), 0);
+  assert.equal(L.startOfWeek('2027-01-03'), '2026-12-28');
+  assert.equal(L.nextWorkday('2027-04-10'), '2027-04-12');
+  assert.equal(L.isDate('2027-02-29'), false);
+});
+
+test('weekly recurrence keeps its weekday through DST and new year', () => {
+  assert.deepEqual(slots('2027-03-22', 'w1', '2027-03-22', '2027-04-05'), ['2027-03-22', '2027-03-29', '2027-04-05']);
+  assert.deepEqual(slots('2026-12-21', 'w2', '2026-12-22', '2027-01-20'), ['2027-01-04', '2027-01-18']);
+  assert.deepEqual(slots('2027-10-25', 'w1', '2027-10-25', '2027-11-08'), ['2027-10-25', '2027-11-01', '2027-11-08']);
+  assert.deepEqual(slots('2027-04-05', 'w3', '2027-04-05', '2027-05-20'), ['2027-04-05', '2027-04-26', '2027-05-17']);
+});
+
+test('quarterly, half-yearly and active months', () => {
+  assert.deepEqual(slots('2027-01-31', 'q', '2027-01-01', '2027-12-31'), ['2027-01-31', '2027-04-30', '2027-07-31', '2027-10-31']);
+  assert.deepEqual(slots('2027-05-10', 'h', '2027-01-01', '2028-06-30'), ['2027-05-10', '2027-11-10', '2028-05-10']);
+  assert.deepEqual(slots('2027-10-18', 'w2', '2027-10-18', '2028-03-20', [3, 10]), ['2027-10-18', '2028-03-06', '2028-03-20']);
+});
+
+test('at least 8 weeks ahead, and regeneration never duplicates', () => {
+  const s = stateWithTask('2026-12-22');
+  assert.ok(dates(s).at(-1) >= L.addDays('2026-12-22', 56));
+  const n = s.visits.length;
+  assert.equal(L.generateVisits(s, '2026-12-22'), 0);
+  L.regenerateTask(s, 't1', '2026-12-22');
+  assert.equal(s.visits.length, n);
+  L.generateVisits(s, '2027-01-05');
+  assert.equal(new Set(s.visits.map((v) => v.id)).size, s.visits.length);
+});
+
+test('moved, completed and deleted visits never come back', () => {
+  const s = stateWithTask('2027-04-05');
+  const [a, b, c] = s.visits;
+  L.moveVisit(a, '2027-04-07');
+  b.status = 'done'; b.touched = true;
+  L.deleteVisit(c);
+  L.generateVisits(s, '2027-04-05');
+  L.regenerateTask(s, 't1', '2027-04-05');
+  assert.equal(s.visits.filter((v) => v.slot === '2027-04-05').length, 1);
+  assert.equal(s.visits.find((v) => v.slot === '2027-04-05').date, '2027-04-07');
+  assert.equal(s.visits.filter((v) => v.slot === '2027-04-12').length, 1);
+  assert.equal(s.visits.find((v) => v.slot === '2027-04-12').status, 'done');
+  assert.equal(s.visits.filter((v) => v.slot === '2027-04-19').length, 1);
+  assert.equal(s.visits.find((v) => v.slot === '2027-04-19').status, 'deleted');
+});
+
+test('editing a task changes only future untouched visits', () => {
+  const s = stateWithTask('2027-04-05');
+  L.moveVisit(s.visits[1], '2027-04-14');
+  Object.assign(s.tasks[0], { priceCents: 8000, freq: 'w2' });
+  L.regenerateTask(s, 't1', '2027-04-19');
+  const by = (slot) => s.visits.find((v) => v.slot === slot);
+  assert.equal(by('2027-04-05').priceCents, 7500);
+  assert.equal(by('2027-04-12').priceCents, 7500);
+  assert.equal(by('2027-04-19').priceCents, 8000);
+  assert.equal(by('2027-04-26'), undefined);
+});
+
+test('removing a task keeps done work', () => {
+  const s = stateWithTask('2027-04-05');
+  s.visits[0].status = 'done';
+  L.removeTask(s, 't1');
+  assert.equal(s.visits.length, 1);
+});
+
+test('rain day moves and undoes', () => {
+  const s = stateWithTask('2027-04-10');
+  const rain = L.rainMove(s, '2027-04-10');
+  assert.equal(rain.to, '2027-04-12');
+  assert.equal(s.visits[0].date, '2027-04-12');
+  L.undoRain(s, rain);
+  assert.equal(s.visits[0].date, '2027-04-10');
+  assert.equal(s.visits[0].touched, false);
+});
+
+test('timer rounds up to quarters', () => {
+  assert.equal(L.timerMinutes(30000), 0);
+  assert.equal(L.timerMinutes(61000), 15);
+  assert.equal(L.timerMinutes(15 * 60000), 15);
+  assert.equal(L.timerMinutes(16 * 60000), 30);
+});
+
+test('decimal input accepts comma', () => {
+  assert.equal(L.parseCents('12,5'), 1250);
+  assert.equal(L.parseCents('1.234,56'), 123456);
+  assert.equal(L.parseCents('€ 45'), 4500);
+  assert.equal(L.parseCents('1,005'), 101);
+  assert.equal(L.parseCents('-10,50'), -1050);
+  assert.ok(Number.isNaN(L.parseCents('abc')));
+  assert.ok(Number.isNaN(L.parseCents('')));
+});
+
+test('cent rounding and VAT', () => {
+  assert.equal(L.lineAmount(1.5, 333), 500);
+  assert.equal(L.lineAmount(0.25, 4550), 1138);
+  assert.equal(L.lineAmount(-0.25, 4550), -1138);
+  const lines = [{ qty: 1, priceCents: 7550 }, { qty: 3, priceCents: 10 }];
+  assert.deepEqual(L.totals(lines, '21'), { rate: 21, subtotalCents: 7580, vatCents: 1592, totalCents: 9172 });
+  assert.equal(L.totals([{ qty: 1, priceCents: 75 }], '6').vatCents, 5);
+  assert.equal(L.totals(lines, 'reverse').totalCents, 7580);
+  assert.equal(L.totals(lines, 'small').vatCents, 0);
+  assert.equal(L.euro(123456), '€ 1.234,56');
+  assert.equal(L.euro(-5), '-€ 0,05');
+});
+
+test('structured communication', () => {
+  // 2027000001 mod 97 = 13
+  assert.equal(L.structuredComm(2027, 1), `+++202/7000/001${String(2027000001 % 97).padStart(2, '0')}+++`);
+  let zero = 1;
+  while (Number(`2027${String(zero).padStart(6, '0')}`) % 97) zero++;
+  assert.ok(L.structuredComm(2027, zero).endsWith('97+++'));
+  assert.match(L.structuredComm(2027, 42), /^\+\+\+\d{3}\/\d{4}\/\d{5}\+\+\+$/);
+});
+
+function billingState() {
+  const s = stateWithTask('2027-04-05');
+  s.visits[0].status = 'done';
+  s.visits[1].status = 'done';
+  return s;
+}
+const real = (s) => {
+  s.settings.proef = false;
+  Object.assign(s.settings.company, { name: 'T', street: 'S 1', zip: '1000', city: 'B', vat: 'BE0', iban: 'BE68' });
+  return s;
+};
+
+test('numbering is gapless per year and failures use no number', () => {
+  const s = real(billingState());
+  const draft = (date) => ({ ...L.makeDraft(s, 'c1', [], date), lines: [{ desc: 'x', qty: '1', unit: '', price: '10' }] });
+  assert.equal(L.finaliseInvoice(s, draft('2026-12-31')).number, '2026-001');
+  assert.throws(() => L.finaliseInvoice(s, { ...draft('2027-01-02'), lines: [] }));
+  assert.equal(L.finaliseInvoice(s, draft('2027-01-02')).number, '2027-001');
+  assert.equal(L.finaliseInvoice(s, draft('2027-01-02')).number, '2027-002');
+  assert.throws(() => L.finaliseInvoice(s, draft('2027-01-01')), /vroeger/);
+  assert.throws(() => L.setNextSeq(s, 2027, 2));
+  L.setNextSeq(s, 2027, 10);
+  assert.equal(L.finaliseInvoice(s, draft('2027-02-01')).number, '2027-010');
+});
+
+test('invoice snapshots and bills werkbonnen once', () => {
+  const s = real(billingState());
+  const ids = [s.visits[0].id, s.visits[1].id];
+  const draft = L.makeDraft(s, 'c1', ids, '2027-04-20');
+  assert.equal(draft.dueDate, '2027-05-04');
+  const inv = L.finaliseInvoice(s, draft);
+  assert.equal(inv.totalCents, 18150);
+  assert.deepEqual(inv.workDates, ['2027-04-05', '2027-04-12']);
+  s.clients[0].name = 'Andere';
+  s.settings.company.name = 'Anders';
+  assert.equal(inv.client.name, 'Klant');
+  assert.equal(inv.company.name, 'T');
+  assert.equal(L.billableVisits(s).length, 0);
+  assert.throws(() => L.finaliseInvoice(s, draft));
+});
+
+test('proef invoices use their own counter and release werkbonnen afterwards', () => {
+  const s = billingState();
+  const inv = L.finaliseInvoice(s, L.makeDraft(s, 'c1', [s.visits[0].id], '2027-04-20'));
+  assert.equal(inv.number, 'PROEF-001');
+  assert.equal(L.billableVisits(s).length, 1);
+  real(s);
+  assert.equal(L.billableVisits(s).length, 2);
+  assert.equal(L.finaliseInvoice(s, L.makeDraft(s, 'c1', [s.visits[0].id], '2027-04-20')).number, '2027-001');
+});
+
+test('reverse charge needs a client VAT number; example company cannot invoice for real', () => {
+  const s = real(billingState());
+  const d = { ...L.makeDraft(s, 'c1', [s.visits[0].id], '2027-04-20'), vatMode: 'reverse' };
+  assert.throws(() => L.finaliseInvoice(s, d), /btw-nummer/);
+  s.clients[0].vat = 'BE0123';
+  s.settings.company.example = true;
+  assert.throws(() => L.finaliseInvoice(s, d), /voorbeeld/);
+});
+
+test('backup round trip and validation', () => {
+  const s = L.defaultState();
+  L.addExampleData(s, '2026-12-22');
+  L.finaliseInvoice(s, { ...L.makeDraft(s, s.clients[0].id, [], '2026-12-22'), lines: [{ desc: 'x', qty: '1', unit: '', price: '1' }] });
+  const data = JSON.parse(JSON.stringify({ app: 'tuinplanner', version: 1, state: s, photos: { p: 'data:image/jpeg;base64,AA==' } }));
+  const out = L.readBackup(data);
+  assert.deepEqual(out.state.visits, s.visits);
+  assert.deepEqual(out.state.settings, s.settings);
+  assert.throws(() => L.readBackup({ app: 'iets' }));
+  assert.throws(() => L.readBackup({ ...data, photos: { p: 'javascript:alert(1)' } }));
+  assert.throws(() => L.readBackup({ ...data, state: { ...data.state, clients: null } }));
+});
