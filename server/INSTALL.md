@@ -64,3 +64,35 @@ De versleutelde kopie naar de tweede computer moet nog gemaakt worden.
 Terugzetten: stop de dienst, kopieer een kopie naar `/var/lib/tuinplanner/tuinplanner.db`, verwijder
 `tuinplanner.db-wal` en `-shm`, geef het bestand aan gebruiker `tuinplanner` en start opnieuw.
 Toestellen die nieuwere gegevens hadden, koppel je daarna los en verbind je opnieuw.
+
+## Automatisch bijwerken (optioneel)
+
+De server haalt elk uur zelf de nieuwste releasetag `nas-v<nummer>` op. Wat op `main` of een andere branch staat,
+komt er niet op. Voor elke update maakt hij een databankkopie in `/var/backups/tuinplanner/voor-update/<tag>`.
+Antwoordt de nieuwe versie niet, dan zet hij de vorige terug en probeert die tag niet opnieuw.
+
+**Risico:** wie een tag naar de repository kan pushen, kan code op deze machine zetten, bij de klantgegevens.
+Ondertekende tags beperken dat tot wie de private sleutel heeft. Gebruik ze.
+
+Eenmalig, met de hand (het script en de units werken zichzelf niet bij):
+
+    apt-get install -y git openssh-client
+    install -m 755 /opt/tuinplanner/server/bijwerken/tuinplanner-bijwerken.sh /usr/local/sbin/tuinplanner-bijwerken
+    cp /opt/tuinplanner/server/bijwerken/*.service /opt/tuinplanner/server/bijwerken/*.timer /etc/systemd/system/
+    install -d -m 755 /etc/tuinplanner
+    echo 'REPO=https://github.com/<eigenaar>/tuinmanager.git' > /etc/tuinplanner/bijwerken.conf
+
+Ondertekening (aanbevolen): zet de publieke SSH-sleutel van wie releases maakt in `/etc/tuinplanner/allowed_signers`,
+als één regel `<e-mailadres van de tagger> ssh-ed25519 AAAA...`. Zodra dat bestand bestaat, worden enkel tags
+aanvaard die met zo'n sleutel ondertekend zijn. Daarna:
+
+    systemctl daemon-reload
+    systemctl enable --now tuinplanner-bijwerken.timer
+
+Een release maken, op de computer met de private sleutel:
+
+    git -c gpg.format=ssh -c user.signingkey=~/.ssh/<sleutel>.pub tag -s -m 'release' nas-v1
+    git push origin nas-v1
+
+Nakijken: `journalctl -u tuinplanner-bijwerken`. De databank wordt bij een mislukte update niet automatisch
+teruggezet; dat doe je zo nodig met de kopie (zie Terugzetten).

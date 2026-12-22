@@ -1,0 +1,9 @@
+[Unit]
+Description=Tuinmanager bijwerken naar de nieuwste releasetag
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/tuinplanner/bijwerken.conf
+ExecStart=/usr/local/sbin/tuinplanner-bijwerken
