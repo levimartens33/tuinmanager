@@ -3,6 +3,8 @@
 Planning, werkbonnen en facturen voor een tuinman. Werkt op de telefoon, zonder account en zonder server:
 alle gegevens staan enkel in de browser van dat toestel.
 
+Op een breed scherm (vanaf 900 px) krijg je een desktopweergave; telefoon en computer synchroniseren niet, dus zet gegevens over met back-up maken en terugzetten.
+
 ## Lokaal starten
 
 ```sh

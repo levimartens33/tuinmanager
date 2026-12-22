@@ -214,3 +214,45 @@ test('backup round trip and validation', () => {
   assert.throws(() => L.readBackup({ ...data, photos: { p: 'javascript:alert(1)' } }));
   assert.throws(() => L.readBackup({ ...data, state: { ...data.state, clients: null } }));
 });
+
+test('next 7 days skip today, deleted visits and empty days', () => {
+  const s = stateWithTask('2027-04-05');
+  assert.deepEqual(L.upcomingDays(s, '2027-04-05').map((d) => d.date), ['2027-04-12']);
+  L.deleteVisit(s.visits[1]);
+  assert.deepEqual(L.upcomingDays(s, '2027-04-05'), []);
+  assert.deepEqual(L.upcomingDays(s, '2027-04-04').map((d) => d.date), ['2027-04-05']);
+});
+
+const inv = (number, dueDate, extra = {}) => ({ number, dueDate, date: '2027-04-01', client: { name: 'Peeters' }, proef: false, paid: null, totalCents: 100, ...extra });
+
+test('unpaid invoices leave out proef and paid ones', () => {
+  const s = L.defaultState();
+  s.invoices.push(inv('a', '2027-05-01'), inv('b', '2027-04-02'), inv('c', '2027-05-01', { proef: true }), inv('d', '2027-05-01', { paid: '2027-04-03' }));
+  const u = L.unpaidInvoices(s, '2027-04-10');
+  assert.deepEqual(u.list.map((i) => i.number), ['b', 'a']);
+  assert.equal(u.totalCents, 200);
+  assert.equal(u.overdue, 1);
+});
+
+test('invoice table filter and search', () => {
+  const all = [inv('2027-001', '2027-04-02'), inv('2027-002', '2027-05-01'), inv('2027-003', '2027-05-01', { paid: '2027-04-03', client: { name: 'Claes' } })];
+  const numbers = (f) => L.filterInvoices(all, f, '2027-04-10').map((i) => i.number);
+  assert.deepEqual(numbers({}), ['2027-003', '2027-002', '2027-001']);
+  assert.deepEqual(numbers({ status: 'open' }), ['2027-002', '2027-001']);
+  assert.deepEqual(numbers({ status: 'overdue' }), ['2027-001']);
+  assert.deepEqual(numbers({ status: 'paid' }), ['2027-003']);
+  assert.deepEqual(numbers({ query: 'clae' }), ['2027-003']);
+  assert.deepEqual(numbers({ query: '002', status: 'paid' }), []);
+});
+
+test('client rows count tasks and find the next open visit', () => {
+  const s = stateWithTask('2027-04-05');
+  s.visits[0].status = 'done';
+  const [row] = L.clientRows(s, 'kla', false, '2027-04-05');
+  assert.equal(row.tasks, 1);
+  assert.equal(row.next, '2027-04-12');
+  assert.equal(L.clientRows(s, 'zzz', false, '2027-04-05').length, 0);
+  s.clients[0].archived = true;
+  assert.equal(L.clientRows(s, '', false, '2027-04-05').length, 0);
+  assert.equal(L.clientRows(s, '', true, '2027-04-05').length, 1);
+});

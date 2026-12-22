@@ -238,6 +238,58 @@ export function euro(cents) {
 export const decStr = (n) => String(Math.round(n * 1000) / 1000).replace('.', ',');
 export const centsStr = (c) => (c / 100).toFixed(2).replace('.', ',');
 
+/* ---------- overviews ---------- */
+
+/** Open and finished visits for the n days after today, only days that have any. */
+export function upcomingDays(state, today, n = 7) {
+  const out = [];
+  for (let i = 1; i <= n; i++) {
+    const date = addDays(today, i);
+    const visits = state.visits.filter((v) => v.date === date && v.status !== 'deleted');
+    if (visits.length) out.push({ date, visits });
+  }
+  return out;
+}
+
+export const invoiceStatusKey = (inv, today) => (inv.paid ? 'paid' : inv.dueDate < today ? 'overdue' : 'open');
+
+/** Unpaid real invoices, the oldest due date first. */
+export function unpaidInvoices(state, today) {
+  const list = state.invoices.filter((i) => !i.proef && !i.paid).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  return {
+    list,
+    totalCents: list.reduce((t, i) => t + i.totalCents, 0),
+    overdue: list.filter((i) => invoiceStatusKey(i, today) === 'overdue').length,
+  };
+}
+
+/** status: 'all', 'open' (everything unpaid), 'overdue' or 'paid'. Newest first. */
+export function filterInvoices(invoices, { status = 'all', query = '' }, today) {
+  const q = query.trim().toLowerCase();
+  return invoices
+    .filter((i) => {
+      const key = invoiceStatusKey(i, today);
+      if (status === 'open' ? key === 'paid' : status !== 'all' && key !== status) return false;
+      return !q || `${i.number} ${i.client.name} ${fmtDate(i.date)}`.toLowerCase().includes(q);
+    })
+    .reverse();
+}
+
+/** Clients matching the search, with their number of recurring tasks and next open visit. */
+export function clientRows(state, query, showArchived, today) {
+  const q = query.toLowerCase();
+  return state.clients
+    .filter((c) => (showArchived || !c.archived)
+      && [c.name, c.contact, c.street, c.city, c.phone].join(' ').toLowerCase().includes(q))
+    .sort((a, b) => a.name.localeCompare(b.name, 'nl'))
+    .map((client) => ({
+      client,
+      tasks: state.tasks.filter((t) => t.clientId === client.id).length,
+      next: state.visits.reduce((next, v) => (v.clientId === client.id && v.status === 'open' && v.date >= today
+        && (!next || v.date < next) ? v.date : next), ''),
+    }));
+}
+
 /* ---------- numbering ---------- */
 
 export function structuredComm(year, seq) {

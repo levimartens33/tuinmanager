@@ -107,6 +107,10 @@ input:disabled, textarea:disabled { background: var(--bg); }
 .photos figure { margin: 0; display: flex; flex-direction: column; align-items: center; }
 .photos img { width: 100%; border-radius: 10px; }
 .logo-preview img { max-width: 100%; max-height: 120px; }
+.brand { display: none; }
+/* Layout wrappers that only do something on desktop width. */
+.cols, .col, .cards { display: contents; }
+.col > *, .cards > * { flex: none; }
 
 dialog { width: min(440px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto; border: 0; border-radius: 16px; padding: 18px; color: var(--text); }
 dialog::backdrop { background: #0007; }
@@ -132,6 +136,96 @@ dialog h2 { margin: 0; font-size: 19px; }
 @media (max-width: 380px) {
   main { padding: 12px; }
   .a4 { padding: 10px; font-size: 12px; }
+}
+
+/* Desktop. "screen" keeps the printed invoice identical. */
+@media screen and (min-width: 900px) {
+  body { background: var(--bg); }
+  #app { max-width: none; display: grid; grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "nav top" "nav main"; }
+
+  nav { grid-area: nav; display: flex; flex-direction: column; gap: 4px; padding: 16px 12px; min-height: 0; overflow-y: auto; background: var(--green); border: 0; }
+  .brand { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 4px 10px 16px; color: #fff; font-family: var(--title-font); font-size: 18px; overflow-wrap: anywhere; }
+  .brand img { max-width: 100%; max-height: 64px; background: #fff; border-radius: 8px; padding: 4px; }
+  nav a { min-height: 46px; justify-content: flex-start; padding: 0 12px; border-radius: 10px; font-size: 15px; color: #c9dccd; }
+  nav a:hover { background: #ffffff14; }
+  nav a[aria-current] { color: #fff; background: #ffffff26; box-shadow: none; }
+
+  .top { grid-area: top; background: #fff; color: var(--text); border-bottom: 1px solid var(--line); padding: 14px 28px; }
+  .kicker { color: var(--muted); }
+  main { grid-area: main; padding: 24px 28px; gap: 16px; }
+  main > * { width: 100%; max-width: 1200px; }
+  main > .btn, main > .back { width: auto; min-width: 240px; align-self: flex-start; }
+  main > .back { min-width: 0; }
+  .col > .btn { align-self: flex-start; min-width: 240px; }
+  .toast { left: auto; right: 24px; bottom: 24px; width: 380px; }
+  dialog { width: min(520px, calc(100vw - 48px)); }
+  .actions { flex-direction: row-reverse; flex-wrap: wrap; }
+
+  .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .view-concept .cols { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  .view-concept .col:last-child { position: sticky; top: 0; }
+
+  main > .card { max-width: 640px; }
+  .view-week > .card { max-width: 640px; }
+  .week-nav { max-width: 420px !important; flex: none; }
+
+  .dash { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; align-items: start; }
+  .panel { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .panel .visit { border-radius: 10px; padding: 10px; }
+  .panel .btn { min-height: 44px; font-size: 14px; }
+  .line { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 0; border-top: 1px solid var(--line); color: var(--text); text-decoration: none; }
+  .line .badge { align-self: center; }
+  .amount { font-family: var(--title-font); font-size: 28px; font-weight: 700; }
+
+  .calendar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; max-width: none; }
+  .day { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 320px; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 6px; }
+  .day h2 { display: flex; flex-direction: column; margin: 0; font-size: 14px; }
+  .day.today { border: 2px solid var(--green-2); }
+  .day.drop { background: var(--tint); border-color: var(--green); border-style: dashed; }
+  .day > .btn { margin-top: auto; min-height: 44px; }
+  .event { display: flex; flex-direction: column; gap: 2px; padding: 6px; border: 1px solid var(--line-2); border-left: 4px solid var(--green-2); border-radius: 8px; background: var(--bg); font-size: 13px; cursor: pointer; overflow-wrap: anywhere; }
+  .event[draggable="true"] { cursor: grab; }
+  .event.on { background: var(--tint); border-color: var(--green); }
+  .event.done { border-left-color: var(--line-2); opacity: .75; }
+  .move { max-width: 560px; }
+  .days { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+
+  .table-wrap { background: #fff; border: 1px solid var(--line); border-radius: 14px; overflow-x: auto; }
+  .list { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .list th, .list td { text-align: left; padding: 10px 12px; border-top: 1px solid var(--line); vertical-align: middle; }
+  .list th { border-top: 0; font-size: 13px; color: var(--muted); }
+  .list tbody tr { cursor: pointer; }
+  .list tbody tr:hover { background: var(--bg); }
+  .list td a { display: inline-flex; align-items: center; min-height: 32px; color: var(--green); font-weight: 700; }
+  .list td .badge { display: inline-block; margin-right: 4px; }
+  .view-klanten > .field { max-width: 420px; }
+  .filters { display: flex; gap: 12px; flex-wrap: wrap; }
+  .filters > .field:first-child { flex: 0 1 420px; }
+  .filters > .field:last-child { flex: 0 0 180px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; align-items: start; }
+
+  .photos figure img { max-width: 420px; }
+  .view-factuur > .a4 { max-width: 800px; flex: none; padding: 32px; font-size: 14px; }
+  .view-factuur > .no-print { max-width: 800px; }
+}
+
+/* Small laptops and tablets: keep the seven day columns readable. */
+@media screen and (min-width: 900px) and (max-width: 1099px) {
+  #app { grid-template-columns: 160px minmax(0, 1fr); }
+  main { padding: 20px 16px; }
+  .calendar { gap: 4px; }
+  .day { padding: 4px; }
+  .day h2 { font-size: 13px; }
+  .event { padding: 4px; font-size: 12px; }
+}
+
+/* Invoice beside its actions once there is room for a readable page. */
+@media screen and (min-width: 1150px) {
+  main.view-factuur { display: grid; grid-template-columns: minmax(0, 800px) minmax(260px, 340px); grid-template-rows: auto auto auto auto 1fr; align-content: start; align-items: start; }
+  main.view-factuur > .back { grid-column: 1 / -1; justify-self: start; }
+  main.view-factuur > .a4 { grid-column: 1; grid-row: 2 / span 4; }
+  main.view-factuur > .no-print { grid-column: 2; }
 }
 
 @media print {
