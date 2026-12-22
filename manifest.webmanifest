@@ -1,6 +1,6 @@
 {
-  "name": "Tuinplanner",
-  "short_name": "Tuinplanner",
+  "name": "Tuinman",
+  "short_name": "Tuinman",
   "lang": "nl-BE",
   "start_url": "./index.html",
   "scope": "./",
