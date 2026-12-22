@@ -184,6 +184,24 @@ export function moveVisit(visit, date) {
   return true;
 }
 
+/**
+ * Changes the planning data of one open visit; registered work stays. A change marks it touched, so
+ * its task never replaces it. The checklist item that repeats the description follows along.
+ */
+export function editVisit(visit, fields) {
+  if (visit.status !== 'open' || (fields.date !== undefined && !isDate(fields.date))) return false;
+  if (!Object.keys(fields).some((k) => fields[k] !== visit[k])) return false;
+  if (fields.desc !== undefined) {
+    for (const item of visit.checklist) if (item.text === visit.desc) item.text = fields.desc;
+  }
+  Object.assign(visit, fields, { touched: true });
+  return true;
+}
+
+/** The checklist a finished visit leaves to its task. A description changed for one visit stays there. */
+export const taskChecklist = (task, visit) =>
+  visit.checklist.map((c) => (c.text === visit.desc ? task.desc : c.text));
+
 /** Keeps a tombstone so the slot is not generated again. Returns photo ids to delete. */
 export function deleteVisit(visit) {
   const photos = [...visit.photos.before, ...visit.photos.after];
