@@ -1,0 +1,167 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as L from '../logic.js';
+import { applyRemote, clone, localChanges, toRecords } from '../sync-core.js';
+import { createApp, openStore, setUser } from './server.mjs';
+
+const today = '2026-12-22';
+
+async function start() {
+  const db = openStore(mkdtempSync(join(tmpdir(), 'tp-')));
+  setUser(db, 'piet', 'een-lang-wachtwoord');
+  const server = createApp(db);
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const call = async (method, path, token, body) => {
+    const res = await fetch(`${url}/api/${path}`, {
+      method,
+      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: body && JSON.stringify(body),
+    });
+    return { status: res.status, ...(await res.json()) };
+  };
+  const { token } = await call('POST', 'login', null, { name: 'piet', password: 'een-lang-wachtwoord' });
+  return { db, server, url, call, token };
+}
+
+/** Two devices that both hold the example data, the first one having filled the server. */
+async function twoDevices() {
+  const env = await start();
+  const state = L.defaultState();
+  L.addExampleData(state, today);
+  state.visits.sort((a, b) => a.date.localeCompare(b.date));
+  await env.call('POST', 'import', env.token, { app: 'tuinplanner', version: 1, state, photos: {} });
+  const device = (s) => ({ state: s, base: clone(Object.fromEntries(toRecords(s))), seq: 0 });
+  const sync = async (d) => {
+    const sent = localChanges(d.state, d.base);
+    const answer = await env.call('POST', 'sync', env.token, { since: d.seq, changes: sent });
+    assert.equal(answer.status, 200, answer.error);
+    applyRemote(d.state, d.base, answer.records, sent);
+    d.seq = answer.seq;
+    return answer;
+  };
+  const a = device(clone(state));
+  const b = device(clone(state));
+  await sync(a);
+  await sync(b);
+  return { ...env, a, b, sync };
+}
+
+const visit = (d, i = 0) => d.state.visits[i];
+const visitById = (d, id) => d.state.visits.find((v) => v.id === id);
+
+test('wrong password and missing token are refused', async (t) => {
+  const { server, call, url } = await start();
+  t.after(() => server.close());
+  assert.equal((await call('POST', 'login', null, { name: 'piet', password: 'fout' })).status, 401);
+  assert.equal((await call('POST', 'sync', 'onzin', { since: 0 })).status, 401);
+  assert.equal((await fetch(`${url}/server/server.mjs`)).status, 404);
+  assert.equal((await fetch(`${url}/server/data/tuinplanner.db`)).status, 404);
+  assert.equal((await fetch(`${url}/`)).status, 200);
+});
+
+test('five wrong passwords block the name', async (t) => {
+  const { server, call } = await start();
+  t.after(() => server.close());
+  for (let i = 0; i < 5; i++) await call('POST', 'login', null, { name: 'piet', password: 'fout' });
+  assert.equal((await call('POST', 'login', null, { name: 'piet', password: 'een-lang-wachtwoord' })).status, 429);
+});
+
+test('different fields of one visit are both kept; the same field is a conflict', async (t) => {
+  const { server, a, b, sync } = await twoDevices();
+  t.after(() => server.close());
+  Object.assign(visit(a), { remarks: 'poort open', minutes: 60, touched: true });
+  Object.assign(visit(b), { minutes: 90, touched: true });
+  visit(b).photos.before.push('p1');
+  await sync(a);
+  const answer = await sync(b);
+  await sync(a);
+  for (const d of [a, b]) {
+    assert.equal(visit(d).remarks, 'poort open');
+    assert.equal(visit(d).minutes, 90);
+    assert.deepEqual(visit(d).photos.before, ['p1']);
+  }
+  assert.equal(answer.conflicts.length, 1);
+  assert.deepEqual([answer.conflicts[0].path, answer.conflicts[0].other], [['minutes'], 60]);
+  assert.equal(localChanges(a.state, a.base).length, 0);
+  assert.equal(localChanges(b.state, b.base).length, 0);
+});
+
+test('registered work wins against deleting, whichever arrives first', async (t) => {
+  const { server, a, b, sync } = await twoDevices();
+  t.after(() => server.close());
+  for (const [i, order] of [[0, [0, 1]], [1, [1, 0]]]) {
+    const id = visit(a, i).id;
+    L.deleteVisit(visitById(a, id));
+    Object.assign(visitById(b, id), { remarks: 'gedaan', touched: true });
+    for (const n of order) await sync([a, b][n]);
+    await sync(a);
+    await sync(b);
+    assert.equal(visitById(a, id).status, 'open', `volgorde ${order}`);
+    assert.equal(visitById(b, id).remarks, 'gedaan');
+  }
+});
+
+test('a removed task stays removed, also for a device that generates its visits again', async (t) => {
+  const { server, a, b, sync } = await twoDevices();
+  t.after(() => server.close());
+  const task = a.state.tasks[0];
+  L.removeTask(a.state, task.id);
+  await sync(a);
+  L.generateVisits(b.state, today, '2027-06-01');
+  await sync(b);
+  await sync(a);
+  for (const d of [a, b]) assert.equal(d.state.visits.filter((v) => v.taskId === task.id).length, 0);
+  assert.equal(b.state.tasks.some((x) => x.id === task.id), false);
+});
+
+test('both devices generating the same new visits gives no doubles or conflicts', async (t) => {
+  const { server, a, b, sync } = await twoDevices();
+  t.after(() => server.close());
+  L.generateVisits(a.state, today, '2027-06-01');
+  L.generateVisits(b.state, today, '2027-06-01');
+  await sync(a);
+  const answer = await sync(b);
+  assert.equal(answer.conflicts.length, 0);
+  assert.equal(new Set(b.state.visits.map((v) => v.id)).size, b.state.visits.length);
+  assert.equal(b.state.visits.length, a.state.visits.length);
+});
+
+test('the server numbers invoices and refuses to bill a visit twice', async (t) => {
+  const { server, call, token, a, b, sync } = await twoDevices();
+  t.after(() => server.close());
+  const [first, second] = a.state.visits;
+  for (const v of [first, second]) Object.assign(v, { status: 'done', touched: true, minutes: 60 });
+  await sync(a);
+  await sync(b);
+  const draft = (d, id) => L.makeDraft(d.state, visitById(d, id).clientId, [id], today);
+  const one = await call('POST', 'invoices', token, { requestId: 'r1', draft: draft(a, first.id) });
+  const again = await call('POST', 'invoices', token, { requestId: 'r1', draft: draft(a, first.id) });
+  assert.equal(again.id, one.id);
+  const twice = await call('POST', 'invoices', token, { requestId: 'r2', draft: draft(b, first.id) });
+  assert.equal(twice.status, 409);
+  await call('POST', 'invoices', token, { requestId: 'r3', draft: draft(b, second.id) });
+  await sync(a);
+  await sync(b);
+  assert.deepEqual(a.state.invoices.map((i) => i.number), ['PROEF-001', 'PROEF-002']);
+  assert.equal(b.state.settings.proefNext, 3);
+  assert.equal(visitById(b, first.id).invoiceId, one.id);
+  // Only the payment status of an invoice can change.
+  a.state.invoices[0].paid = today;
+  a.state.invoices[0].totalCents = 1;
+  await sync(a);
+  await sync(b);
+  assert.equal(b.state.invoices[0].paid, today);
+  assert.notEqual(b.state.invoices[0].totalCents, 1);
+  assert.notEqual(a.state.invoices[0].totalCents, 1);
+});
+
+test('a second import is refused', async (t) => {
+  const { server, call, token } = await twoDevices();
+  t.after(() => server.close());
+  const res = await call('POST', 'import', token, { app: 'tuinplanner', version: 1, state: L.defaultState(), photos: {} });
+  assert.equal(res.status, 409);
+});

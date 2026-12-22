@@ -1,0 +1,18 @@
+[Unit]
+Description=Tuinmanager synchronisatieserver
+After=network.target
+
+[Service]
+User=tuinplanner
+Environment=DATA_DIR=/var/lib/tuinplanner
+ExecStart=/usr/bin/env node /opt/tuinplanner/server/server.mjs
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/tuinplanner
+
+[Install]
+WantedBy=multi-user.target
