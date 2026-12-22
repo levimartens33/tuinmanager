@@ -215,14 +215,6 @@ test('backup round trip and validation', () => {
   assert.throws(() => L.readBackup({ ...data, state: { ...data.state, clients: null } }));
 });
 
-test('next 7 days skip today, deleted visits and empty days', () => {
-  const s = stateWithTask('2027-04-05');
-  assert.deepEqual(L.upcomingDays(s, '2027-04-05').map((d) => d.date), ['2027-04-12']);
-  L.deleteVisit(s.visits[1]);
-  assert.deepEqual(L.upcomingDays(s, '2027-04-05'), []);
-  assert.deepEqual(L.upcomingDays(s, '2027-04-04').map((d) => d.date), ['2027-04-05']);
-});
-
 const inv = (number, dueDate, extra = {}) => ({ number, dueDate, date: '2027-04-01', client: { name: 'Peeters' }, proef: false, paid: null, totalCents: 100, ...extra });
 
 test('unpaid invoices leave out proef and paid ones', () => {
@@ -255,4 +247,67 @@ test('client rows count tasks and find the next open visit', () => {
   s.clients[0].archived = true;
   assert.equal(L.clientRows(s, '', false, '2027-04-05').length, 0);
   assert.equal(L.clientRows(s, '', true, '2027-04-05').length, 1);
+});
+
+test('month grid is monday first, across the year boundary and daylight saving', () => {
+  const dec = L.monthGrid('2026-12-15');
+  assert.equal(dec[0][0], '2026-11-30');
+  assert.equal(dec.at(-1)[6], '2027-01-03');
+  assert.equal(dec.length, 5);
+  const jan = L.monthGrid('2027-01-31');
+  assert.equal(jan[0][0], '2026-12-28');
+  assert.equal(jan.at(-1)[6], '2027-01-31');
+  for (const month of ['2027-03-01', '2027-10-01']) {
+    const all = L.monthGrid(month).flat();
+    assert.equal(new Set(all).size, all.length);
+    all.forEach((d, i) => { assert.equal(L.weekday(d), i % 7); if (i) assert.equal(L.diffDays(all[i - 1], d), 1); });
+  }
+  assert.equal(L.monthGrid('2027-02-10').length, 4);
+  assert.equal(L.monthGrid('2027-08-10').length, 6);
+});
+
+test('price precedence: task or job, then client, then settings', () => {
+  const s = stateWithTask('2027-04-05', { billing: 'hourly', priceCents: null });
+  const v = s.visits[0];
+  const material = { id: 'm1', priceCents: 800 };
+  assert.equal(L.visitPrice(s, v), 4500);
+  assert.equal(L.materialPrice(s, 'c1', material), 800);
+  Object.assign(s.clients[0], { rateCents: 5000, materialPrices: { m1: 650 } });
+  assert.equal(L.visitPrice(s, v), 5000);
+  assert.equal(L.materialPrice(s, 'c1', material), 650);
+  assert.equal(L.linesFromVisits(s, [v])[0].price, '50,00');
+  assert.equal(L.visitPrice(s, { ...v, priceCents: 6000 }), 6000);
+  s.clients[0].rateCents = 0;
+  assert.equal(L.visitPrice(s, v), 0);
+});
+
+test('a client rate change never alters a final invoice', () => {
+  const s = stateWithTask('2027-04-05', { billing: 'hourly', priceCents: null });
+  Object.assign(s.visits[0], { status: 'done', minutes: 120 });
+  s.clients[0].rateCents = 5000;
+  const inv = L.finaliseInvoice(s, L.makeDraft(s, 'c1', [s.visits[0].id], '2027-04-20'));
+  const before = JSON.stringify(inv);
+  s.clients[0].rateCents = 9000;
+  s.settings.rateCents = 100;
+  assert.equal(JSON.stringify(inv), before);
+  assert.equal(inv.subtotalCents, 10000);
+});
+
+test('data without client rates loads, and inherited prices survive a reload', () => {
+  const old = stateWithTask('2027-04-05', { billing: 'hourly', priceCents: 4000 });
+  delete old.clients[0].rateCents;
+  delete old.clients[0].materialPrices;
+  const loaded = L.normalizeState(JSON.parse(JSON.stringify(old)));
+  assert.equal(loaded.clients[0].rateCents, null);
+  assert.deepEqual(loaded.clients[0].materialPrices, {});
+  assert.equal(L.visitPrice(loaded, loaded.visits[0]), 4000);
+  const fresh = stateWithTask('2027-04-05', { billing: 'hourly', priceCents: null });
+  const again = L.normalizeState(JSON.parse(JSON.stringify(fresh)));
+  assert.equal(again.tasks[0].priceCents, null);
+  assert.equal(again.visits[0].priceCents, null);
+  fresh.clients[0].rateCents = 'veel';
+  fresh.clients[0].materialPrices = { a: -1, b: 'x', c: 5 };
+  const clean = L.normalizeState(fresh).clients[0];
+  assert.equal(clean.rateCents, null);
+  assert.deepEqual(clean.materialPrices, { c: 5 });
 });

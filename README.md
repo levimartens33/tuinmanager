@@ -5,6 +5,11 @@ alle gegevens staan enkel in de browser van dat toestel.
 
 Op een breed scherm (vanaf 900 px) krijg je een desktopweergave; telefoon en computer synchroniseren niet, dus zet gegevens over met back-up maken en terugzetten.
 
+## Planning en tarieven
+
+- **Planning** toont een dag, week of maand; je keuze wordt op dit toestel onthouden. Op een breed scherm versleep je een klus naar een andere dag.
+- Per klant kan je bij "Bewerken" een eigen uurtarief en eigen materiaalprijzen instellen. Leeg = de standaardprijs uit Instellingen. Een prijs op de afspraak of klus zelf gaat voor. Definitieve facturen veranderen nooit.
+
 ## Lokaal starten
 
 ```sh
@@ -28,8 +33,8 @@ Lukt "PDF / afdrukken" niet vanuit de geïnstalleerde app, zet dan een back-up o
 
 ## Back-up
 
-Meer → "Back-up maken" geeft één JSON-bestand met alles, ook foto's en logo. Bewaar het buiten de telefoon,
-minstens elke week. Terugzetten kan via Meer → "Back-up terugzetten" (overschrijft alles op dat toestel).
+Instellingen → "Back-up maken" geeft één JSON-bestand met alles, ook foto's en logo. Bewaar het buiten de telefoon,
+minstens elke week. Terugzetten kan via Instellingen → "Back-up terugzetten" (overschrijft alles op dat toestel).
 
 Wis je de browsergegevens of verlies je de telefoon zonder back-up, dan is alles weg.
 

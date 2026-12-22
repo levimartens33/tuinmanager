@@ -49,6 +49,17 @@ export const diffDays = (a, b) => Math.round((toUtc(b) - toUtc(a)) / 86400000);
 /** 0 = monday ... 6 = sunday */
 export const weekday = (s) => (new Date(toUtc(s)).getUTCDay() + 6) % 7;
 export const startOfWeek = (s) => addDays(s, -weekday(s));
+export const MONTH_LONG = ['januari', 'februari', 'maart', 'april', 'mei', 'juni', 'juli', 'augustus', 'september', 'oktober', 'november', 'december'];
+
+/** The month of `s` as monday-first weeks, including the neighbouring days that complete them. */
+export function monthGrid(s) {
+  const month = s.slice(0, 7);
+  const weeks = [];
+  for (let d = startOfWeek(`${month}-01`); d.slice(0, 7) <= month; d = addDays(d, 7)) {
+    weeks.push([0, 1, 2, 3, 4, 5, 6].map((i) => addDays(d, i)));
+  }
+  return weeks;
+}
 
 /** n months later, same day of month, clamped to the end of shorter months. */
 export function addMonths(s, n) {
@@ -240,17 +251,6 @@ export const centsStr = (c) => (c / 100).toFixed(2).replace('.', ',');
 
 /* ---------- overviews ---------- */
 
-/** Open and finished visits for the n days after today, only days that have any. */
-export function upcomingDays(state, today, n = 7) {
-  const out = [];
-  for (let i = 1; i <= n; i++) {
-    const date = addDays(today, i);
-    const visits = state.visits.filter((v) => v.date === date && v.status !== 'deleted');
-    if (visits.length) out.push({ date, visits });
-  }
-  return out;
-}
-
 export const invoiceStatusKey = (inv, today) => (inv.paid ? 'paid' : inv.dueDate < today ? 'overdue' : 'open');
 
 /** Unpaid real invoices, the oldest due date first. */
@@ -314,6 +314,16 @@ export function setNextSeq(state, year, n) {
   state.settings.counters[year] = n;
 }
 
+/* ---------- prices ---------- */
+
+// A client may override the default prices; empty means the default from the settings.
+const clientOf = (state, clientId) => state.clients.find((c) => c.id === clientId);
+export const clientRate = (state, clientId) => clientOf(state, clientId)?.rateCents ?? state.settings.rateCents;
+export const materialPrice = (state, clientId, material) => clientOf(state, clientId)?.materialPrices?.[material.id] ?? material.priceCents;
+
+/** A price on the task or job wins; an hourly one without price follows the client's rate. */
+export const visitPrice = (state, visit) => visit.priceCents ?? (visit.billing === 'hourly' ? clientRate(state, visit.clientId) : 0);
+
 /* ---------- invoices ---------- */
 
 /** Done and not on a real invoice. Proef invoices release their werkbon once proefmodus is off. */
@@ -331,13 +341,14 @@ export function linesFromVisits(state, visits) {
   const lines = [];
   for (const v of visits) {
     const when = fmtDate(v.date);
+    const price = centsStr(visitPrice(state, v));
     if (v.billing === 'hourly') {
       lines.push({
         desc: `${v.desc} – werkuren (${when})`, qty: decStr(v.minutes / 60), unit: 'uur',
-        price: centsStr(v.priceCents),
+        price,
       });
     } else {
-      lines.push({ desc: `${v.desc} (${when})`, qty: '1', unit: 'beurt', price: centsStr(v.priceCents) });
+      lines.push({ desc: `${v.desc} (${when})`, qty: '1', unit: 'beurt', price });
     }
     for (const m of v.materials) {
       lines.push({ desc: m.name, qty: decStr(m.qty), unit: m.unit, price: centsStr(m.priceCents) });
@@ -392,9 +403,9 @@ export function finaliseInvoice(state, draft) {
   const year = Number(draft.date.slice(0, 4));
   if (!proef) {
     const c = settings.company;
-    if (c.example) throw new Error('De bedrijfsgegevens zijn nog voorbeeldgegevens. Vul je eigen gegevens in bij Meer.');
+    if (c.example) throw new Error('De bedrijfsgegevens zijn nog voorbeeldgegevens. Vul je eigen gegevens in bij Instellingen.');
     if (![c.name, c.street, c.zip, c.city, c.vat, c.iban].every((x) => x.trim())) {
-      throw new Error('Vul eerst naam, adres, btw-nummer en IBAN in bij Meer.');
+      throw new Error('Vul eerst naam, adres, btw-nummer en IBAN in bij Instellingen.');
     }
     if (![client.street, client.zip, client.city].every((x) => x.trim())) throw new Error('Vul eerst het adres van de klant in.');
     const last = state.invoices.filter((i) => !i.proef).reduce((m, i) => (i.date > m ? i.date : m), '');
@@ -475,7 +486,7 @@ function fill(def, raw) {
   return out;
 }
 
-const CLIENT = { id: '', name: '', contact: '', street: '', zip: '', city: '', phone: '', email: '', vat: '', notes: '', archived: false };
+const CLIENT = { id: '', name: '', contact: '', street: '', zip: '', city: '', phone: '', email: '', vat: '', notes: '', archived: false, rateCents: null, materialPrices: {} };
 const TASK = { id: '', clientId: '', desc: '', freq: 'w2', months: [], start: '', since: '', hours: 1, billing: 'fixed', priceCents: 0, checklist: [] };
 
 export function normalizeState(raw) {
@@ -483,12 +494,23 @@ export function normalizeState(raw) {
   const s = fill(base, raw);
   s.settings = fill(base.settings, raw?.settings);
   s.settings.company = fill(base.settings.company, raw?.settings?.company);
-  s.clients = s.clients.filter(isObj).map((c) => fill(CLIENT, c));
-  s.tasks = s.tasks.filter(isObj).map((t) => fill(TASK, t));
+  const isCents = (n) => Number.isInteger(n) && n >= 0;
+  s.clients = s.clients.filter(isObj).map((c) => {
+    const out = fill(CLIENT, c);
+    out.rateCents = isCents(out.rateCents) ? out.rateCents : null;
+    out.materialPrices = Object.fromEntries(Object.entries(out.materialPrices).filter(([, n]) => isCents(n)));
+    return out;
+  });
+  // fill() replaces null by the default, but for an hourly price null means "the client's rate".
+  const keepRate = (out, raw) => {
+    if (raw.priceCents === null && out.billing === 'hourly') out.priceCents = null;
+    return out;
+  };
+  s.tasks = s.tasks.filter(isObj).map((t) => keepRate(fill(TASK, t), t));
   s.visits = s.visits.filter(isObj).map((v) => {
     const out = fill(makeVisit({ id: '' }), v);
     out.photos = { before: out.photos.before || [], after: out.photos.after || [] };
-    return out;
+    return keepRate(out, v);
   });
   return s;
 }
@@ -533,7 +555,7 @@ export function addExampleData(state, today) {
   const mon = startOfWeek(today);
   const examples = [
     ['Fam. Peeters', 'Gooik', 'Hond loopt los: eerst aanbellen.', 'Gazon maaien en kanten steken', 'w2', 1.5, 'fixed', 7500, today, ['Gazon gemaaid', 'Kanten gestoken', 'Terras afgeblazen']],
-    ['Marc De Smet', 'Pepingen', 'Sleutel van het tuinhuis onder de bloempot.', 'Haag snoeien', 'h', 3, 'hourly', s.rateCents, today, ['Haag gesnoeid', 'Snoeiafval geladen']],
+    ['Marc De Smet', 'Pepingen', 'Sleutel van het tuinhuis onder de bloempot.', 'Haag snoeien', 'h', 3, 'hourly', null, today, ['Haag gesnoeid', 'Snoeiafval geladen']],
     ['Praktijk Van Damme', 'Lennik', 'Niet voor de ingang parkeren.', 'Onderhoud voortuin', 'w4', 2, 'fixed', 9000, addDays(mon, 8), []],
     ['VME Parkzicht', 'Halle', '', 'Groenonderhoud', 'w2', 6, 'fixed', 27000, addDays(mon, 9), []],
   ];
