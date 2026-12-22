@@ -78,7 +78,9 @@ export function merge(base, theirs, mine, path = [], conflicts = []) {
   if (isObj(theirs) && isObj(mine)) {
     const out = {};
     for (const k of new Set([...Object.keys(theirs), ...Object.keys(mine)])) {
-      const v = merge(isObj(base) ? base[k] : undefined, theirs[k], mine[k], [...path, k], conflicts);
+      // A field added by an app update arrives empty from a device that never saw it: that is no edit.
+      const added = isObj(base) && !(k in base) && mine[k] === '' && k in theirs;
+      const v = added ? clone(theirs[k]) : merge(isObj(base) ? base[k] : undefined, theirs[k], mine[k], [...path, k], conflicts);
       if (v !== undefined) out[k] = v;
     }
     return out;

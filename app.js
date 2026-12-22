@@ -783,32 +783,44 @@ function readHours(el) {
   return n;
 }
 
-function jobDialog({ date, clientId }) {
+/** A new one-off job, or with `visit` the planning data of an open one. */
+function jobDialog({ date, clientId, visit }) {
   const clients = activeClients();
+  // The client of a job may have been archived since it was planned.
+  const own = visit && clientById(visit.clientId);
+  if (own?.archived) clients.push(own);
   if (!clients.length) {
     toast('Voeg eerst een klant toe.');
     go('klanten');
     return;
   }
-  const client = select(clients.map((c) => [c.id, c.name]), clientId || clients[0].id);
-  const desc = input('');
-  const when = input(date, { type: 'date' });
-  const hours = decimalInput('1');
-  const billing = billingFields({}, client.value);
+  const recurring = Boolean(visit?.taskId);
+  const client = select(clients.map((c) => [c.id, c.name]), visit?.clientId || clientId || clients[0].id, { disabled: recurring });
+  const desc = input(visit?.desc);
+  const when = input(visit?.date || date, { type: 'date' });
+  const hours = decimalInput(L.decStr(visit?.hours ?? 1));
+  const billing = billingFields(visit || {}, client.value);
   client.addEventListener('change', () => billing.setClient(client.value));
-  dialog('Eenmalige klus', h('div', { class: 'stack' },
+  const title = visit ? 'Klus bewerken' : 'Eenmalige klus';
+  dialog(title, h('div', { class: 'stack' },
+    recurring ? h('div', { class: 'note' }, 'Deze beurt komt uit terugkerend onderhoud. Je wijzigt alleen deze beurt. De reeks pas je aan op de klantfiche.') : null,
     field('Klant', client), field('Omschrijving', desc), field('Datum', when), field('Geschatte uren', hours), billing.nodes), [
     {
-      label: 'Inplannen', cls: 'btn primary', run() {
+      label: visit ? 'Bewaren' : 'Inplannen', cls: 'btn primary', run() {
         if (!desc.value.trim()) throw new Error('Vul een omschrijving in.');
         if (!L.isDate(when.value)) throw new Error('Kies een datum.');
-        const visit = L.makeVisit({
+        const data = {
           clientId: client.value, desc: desc.value.trim(), date: when.value, hours: readHours(hours),
-          touched: true, ...billing.read(),
-        });
-        visit.checklist = [{ text: visit.desc, done: false }];
-        update(() => state.visits.push(visit));
-        toast(`Klus ingepland op ${L.fmtDayYear(visit.date)}.`);
+          ...billing.read(),
+        };
+        if (visit) {
+          update(() => { L.editVisit(visit, data); });
+          return;
+        }
+        const added = L.makeVisit({ ...data, touched: true });
+        added.checklist = [{ text: added.desc, done: false }];
+        update(() => state.visits.push(added));
+        toast(`Klus ingepland op ${L.fmtDayYear(added.date)}.`);
       },
     },
     { label: 'Annuleren' },
@@ -906,18 +918,37 @@ function freqText(task) {
   return `${freq.toLowerCase()} · ${L.decStr(task.hours)} u · ${price}`;
 }
 
+function monthsText(task) {
+  const possible = L.slotMonths(task.freq, task.start);
+  const active = possible.filter((m) => task.months.includes(m));
+  return active.length === 12 ? 'Het hele jaar' : active.map((m) => L.MONTH_NAMES[m - 1]).join(', ');
+}
+
 function taskDialog(clientId, task) {
   const desc = input(task?.desc);
   const freq = select(L.FREQS, task?.freq || 'w2');
   const start = input(task?.start || today, { type: 'date' });
+  const end = input(task?.end || '', { type: 'date' });
   const hours = decimalInput(L.decStr(task?.hours ?? 1));
   const billing = billingFields(task || {}, clientId);
   const chosen = new Set(task?.months || [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   const preview = h('p', { class: 'preview' });
+  const startLabel = h('span');
+  // Only weekly tasks have a season. For the others the start date says it all.
+  const seasonal = () => L.slotMonths(freq.value, start.value).length === 12;
+  const activeMonths = () => (seasonal() ? [...chosen].sort((a, b) => a - b) : L.slotMonths('', ''));
+  // Older quarterly and half-yearly tasks can skip months; saving drops that, so say so first.
+  const skipped = task ? L.slotMonths(task.freq, task.start).filter((m) => !task.months.includes(m)) : [];
+  const skippedNote = skipped.length && L.slotMonths(task.freq, task.start).length < 12
+    ? h('p', { class: 'note' }, `Deze taak slaat nu ${skipped.map((m) => L.MONTH_NAMES[m - 1]).join(' en ')} over. Als je bewaart, wordt ze elke keer ingepland.`)
+    : null;
   const showPreview = () => {
     const from = L.isDate(start.value) && start.value > today ? start.value : today;
-    const next = L.taskSlots({ start: start.value, freq: freq.value, months: [...chosen] }, from, L.addDays(from, 800)).slice(0, 4);
-    preview.textContent = next.length ? `Volgende: ${next.map(L.fmtDayYear).join(', ')}` : 'Geen beurten: kies maanden of een andere startdatum.';
+    const all = L.taskSlots({ start: start.value, end: end.value, freq: freq.value, months: activeMonths() }, from, L.addDays(from, 800));
+    const next = all.slice(0, 4).map(L.fmtDayYear).join(', ');
+    if (!all.length) preview.textContent = 'Geen beurten: kijk de datums en maanden na.';
+    else if (!L.isDate(end.value)) preview.textContent = `Volgende: ${next}, … en zo verder, zonder einde.`;
+    else preview.textContent = `Volgende: ${next}${all.length > 4 ? ', …' : ''} (tot en met ${L.fmtDayYear(end.value)}).`;
   };
   const months = h('div', { class: 'months', role: 'group', 'aria-label': 'Actieve maanden' }, L.MONTH_NAMES.map((name, i) => {
     const b = btn(name, () => {
@@ -928,21 +959,27 @@ function taskDialog(clientId, task) {
     }, 'toggle', { 'aria-pressed': String(chosen.has(i + 1)) });
     return b;
   }));
-  freq.addEventListener('change', showPreview);
-  start.addEventListener('change', showPreview);
-  showPreview();
+  const season = h('div', { class: 'stack' }, h('span', { class: 'label' }, 'In welke maanden?'), months);
+  const showFields = () => {
+    season.hidden = !seasonal();
+    startLabel.textContent = seasonal() ? 'Startdatum (bepaalt de weekdag)' : 'Startdatum (bepaalt de maanden en de dag)';
+    showPreview();
+  };
+  for (const el of [freq, start, end]) el.addEventListener('change', showFields);
+  showFields();
   dialog(task ? 'Onderhoud bewerken' : 'Nieuw terugkerend onderhoud', h('div', { class: 'stack' },
-    field('Omschrijving', desc), field('Hoe vaak?', freq), field('Startdatum (bepaalt de weekdag)', start),
-    h('span', { class: 'label' }, 'In welke maanden?'), months, preview,
+    field('Omschrijving', desc), field('Hoe vaak?', freq), field(startLabel, start),
+    field('Einddatum (optioneel)', end, 'Leeg laten: het onderhoud loopt door.'), skippedNote, season, preview,
     field('Geschatte uren per beurt', hours), billing.nodes,
     task ? muted('Wijzigingen gelden voor toekomstige beurten die je nog niet verplaatst, ingevuld of verwijderd hebt.') : null), [
     {
       label: 'Bewaren', cls: 'btn primary', run() {
         if (!desc.value.trim()) throw new Error('Vul een omschrijving in.');
         if (!L.isDate(start.value)) throw new Error('Kies een startdatum.');
-        if (!chosen.size) throw new Error('Kies minstens één maand.');
+        if (end.value && end.value < start.value) throw new Error('De einddatum ligt voor de startdatum.');
+        if (!activeMonths().length) throw new Error('Kies minstens één maand.');
         const data = {
-          desc: desc.value.trim(), freq: freq.value, start: start.value, months: [...chosen].sort((a, b) => a - b),
+          desc: desc.value.trim(), freq: freq.value, start: start.value, end: end.value, months: activeMonths(),
           hours: readHours(hours), ...billing.read(),
         };
         update(() => {
@@ -1020,7 +1057,7 @@ function viewClient(id) {
           tasks.map((t) => card(
             h('strong', null, t.desc),
             h('span', { class: 'muted' }, freqText(t)),
-            h('span', { class: 'muted' }, t.months.length === 12 ? 'Het hele jaar' : t.months.map((m) => L.MONTH_NAMES[m - 1]).join(', ')),
+            h('span', { class: 'muted' }, t.end ? `${monthsText(t)} · tot en met ${L.fmtDayYear(t.end)}` : monthsText(t)),
             h('div', { class: 'row' },
               btn('Bewerken', () => taskDialog(id, t)),
               btn('Stoppen', () => confirmDialog('Onderhoud stoppen?', `"${t.desc}" wordt niet meer ingepland. Afgewerkte en ingevulde werkbonnen blijven.`, 'Stoppen', () => update(() => {
@@ -1122,7 +1159,7 @@ function startDraft(clientId, visitIds) {
 function finishVisit(v, workDate) {
   if (state.timer?.visitId === v.id) stopTimer();
   if (v.billing === 'hourly' && !v.minutes) { persist(); render(); toast('Vul eerst de gewerkte tijd in.'); return; }
-  if (!L.isDate(workDate)) { toast('Kies de datum van het werk.'); return; }
+  if (!L.isDate(workDate)) { toast('Kies wanneer het werk is uitgevoerd.'); return; }
   update(() => {
     v.status = 'done';
     v.touched = true;
@@ -1131,7 +1168,7 @@ function finishVisit(v, workDate) {
     // Remember the checklist for the next visits of this task.
     const task = state.tasks.find((t) => t.id === v.taskId);
     if (task) {
-      task.checklist = v.checklist.map((c) => c.text);
+      task.checklist = L.taskChecklist(task, v);
       for (const other of state.visits) {
         if (other.taskId === task.id && other.status === 'open' && !other.touched) {
           other.checklist = task.checklist.map((text) => ({ text, done: false }));
@@ -1281,10 +1318,11 @@ function viewWorkOrder(id) {
       client ? h('div', { class: 'row' },
         h('a', { class: 'btn', href: `#klant/${client.id}` }, 'Klantfiche'),
         client.phone ? h('a', { class: 'btn', href: telHref(client.phone) }, 'Bellen') : null) : null,
+      locked ? null : btn('Klus bewerken', () => jobDialog({ visit: v })),
       time, checks, materials,
       ], [
       card(h('h2', null, "Foto's"), photoBlock('before', 'Voor'), photoBlock('after', 'Na')),
-      card(field('Opmerkingen', remarks), locked ? null : field('Datum van het werk', workDate)),
+      card(field('Opmerkingen', remarks), locked ? null : field('Uitgevoerd op', workDate, `Gepland op ${L.fmtDayYear(v.date)}.`)),
       summary,
       !locked ? [
         btn('Werkbon afsluiten', () => finishVisit(v, workDate.value), 'btn primary big-action'),

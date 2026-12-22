@@ -47,6 +47,29 @@ test('quarterly, half-yearly and active months', () => {
   assert.deepEqual(slots('2027-10-18', 'w2', '2027-10-18', '2028-03-20', [3, 10]), ['2027-10-18', '2028-03-06', '2028-03-20']);
 });
 
+test('months a task can fall in follow from the start date for quarterly and half-yearly', () => {
+  assert.deepEqual(L.slotMonths('q', '2027-01-12'), [1, 4, 7, 10]);
+  assert.deepEqual(L.slotMonths('q', '2027-11-30'), [2, 5, 8, 11]);
+  assert.deepEqual(L.slotMonths('h', '2027-09-01'), [3, 9]);
+  assert.equal(L.slotMonths('w2', '2027-01-12').length, 12);
+  assert.equal(L.slotMonths('q', '').length, 12);
+  assert.deepEqual(slots('2027-01-12', 'q', '2027-01-01', '2027-12-31', [1, 4, 10]), ['2027-01-12', '2027-04-12', '2027-10-12']);
+});
+
+test('a task runs without end unless it has an end date, which is inclusive', () => {
+  assert.equal(slots('2027-01-12', 'q', '2036-01-01', '2036-12-31').length, 4);
+  const task = { start: '2027-01-12', freq: 'q', months: ALL, end: '2027-07-12' };
+  assert.deepEqual(L.taskSlots(task, '2027-01-01', '2029-01-01'), ['2027-01-12', '2027-04-12', '2027-07-12']);
+});
+
+test('setting an end date removes the untouched visits after it', () => {
+  const s = stateWithTask('2027-04-05');
+  L.moveVisit(s.visits[3], '2027-04-28');
+  s.tasks[0].end = '2027-04-12';
+  L.regenerateTask(s, 't1', '2027-04-05');
+  assert.deepEqual(dates(s).sort(), ['2027-04-05', '2027-04-12', '2027-04-28']);
+});
+
 test('at least 8 weeks ahead, and regeneration never duplicates', () => {
   const s = stateWithTask('2026-12-22');
   assert.ok(dates(s).at(-1) >= L.addDays('2026-12-22', 56));
@@ -310,4 +333,31 @@ test('data without client rates loads, and inherited prices survive a reload', (
   const clean = L.normalizeState(fresh).clients[0];
   assert.equal(clean.rateCents, null);
   assert.deepEqual(clean.materialPrices, { c: 5 });
+});
+
+test('editing one recurring visit keeps its work and leaves the series alone', () => {
+  const s = stateWithTask('2027-04-05');
+  const [first, second] = s.visits;
+  const count = s.visits.length;
+  Object.assign(first, { minutes: 45, remarks: 'nat' });
+  first.checklist[0].done = true;
+  first.checklist.push({ text: 'Eigen punt', done: false });
+  assert.equal(L.editVisit(first, { desc: 'Maaien en snoeien', date: '2027-04-07', hours: 3 }), true);
+  assert.deepEqual(first.checklist.map((c) => [c.text, c.done]), [['Maaien en snoeien', true], ['Eigen punt', false]]);
+  assert.deepEqual([first.minutes, first.remarks, first.touched], [45, 'nat', true]);
+  assert.equal(second.desc, 'Maaien');
+  assert.deepEqual(L.taskChecklist(s.tasks[0], first), ['Maaien', 'Eigen punt']);
+  L.regenerateTask(s, 't1', '2027-04-05');
+  assert.equal(s.visits.length, count);
+  assert.equal(s.visits.filter((v) => v.slot === first.slot).length, 1);
+  assert.equal(s.visits.find((v) => v.id === first.id).date, '2027-04-07');
+});
+
+test('editing without a change, or a finished visit, does nothing', () => {
+  const [v] = stateWithTask('2027-04-05').visits;
+  assert.equal(L.editVisit(v, { desc: v.desc, date: v.date, hours: v.hours }), false);
+  assert.equal(v.touched, false);
+  v.status = 'done';
+  assert.equal(L.editVisit(v, { desc: 'Anders' }), false);
+  assert.equal(v.desc, 'Maaien');
 });

@@ -92,10 +92,26 @@ function fitsTask(db, visit) {
   return !!task && L.taskSlots(task, visit.slot, visit.slot).length > 0;
 }
 
+/**
+ * A device only removes the visits it knows itself. After a task changed or went, this removes the
+ * untouched ones that other devices had added and that no longer belong to it.
+ */
+function dropStaleVisits(db, taskId) {
+  const task = parse(getRow(db, `task:${taskId}`));
+  const rows = db.prepare("SELECT key, data FROM records WHERE key LIKE 'visit:%' AND json_extract(data, '$.taskId') = ?").all(taskId);
+  for (const row of rows) {
+    const visit = parse(row);
+    if (visit.status !== 'open' || visit.touched || L.hasWork(visit)) continue;
+    if (task && (visit.date < (task.since || '') || fitsTask(db, visit))) continue;
+    putRecord(db, row.key, null);
+  }
+}
+
 export function sync(db, { since = 0, changes = [], dismiss = [] }) {
   if (!Array.isArray(changes) || !changes.every(validChange)) throw new HttpError(400, 'Ongeldige wijziging.');
   return transaction(db, () => {
     const pushed = new Set();
+    const changedTasks = new Set();
     // Tasks and clients first, so that visits of a removed task are recognised.
     const order = (c) => ['settings', 'client', 'task', 'visit', 'invoice'].indexOf(splitKey(c.key)[0]);
     for (const change of [...changes].sort((a, b) => order(a) - order(b))) {
@@ -127,8 +143,12 @@ export function sync(db, { since = 0, changes = [], dismiss = [] }) {
       for (const c of conflicts) {
         db.prepare('INSERT INTO conflicts (key, info, at) VALUES (?, ?, ?)').run(key, JSON.stringify(c), new Date().toISOString());
       }
-      if (!row || JSON.stringify(data) !== JSON.stringify(current)) putRecord(db, key, data);
+      if (!row || JSON.stringify(data) !== JSON.stringify(current)) {
+        putRecord(db, key, data);
+        if (type === 'task') changedTasks.add(splitKey(key)[1]);
+      }
     }
+    for (const id of changedTasks) dropStaleVisits(db, id);
     for (const id of dismiss) db.prepare('UPDATE conflicts SET done = 1 WHERE id = ?').run(Number(id));
     return pull(db, since, pushed);
   });

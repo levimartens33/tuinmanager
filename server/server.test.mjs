@@ -165,3 +165,88 @@ test('a second import is refused', async (t) => {
   const res = await call('POST', 'import', token, { app: 'tuinplanner', version: 1, state: L.defaultState(), photos: {} });
   assert.equal(res.status, 409);
 });
+
+const setEnd = (d, id, end) => {
+  d.state.tasks.find((x) => x.id === id).end = end;
+  L.regenerateTask(d.state, id, today);
+};
+const slotsOf = (d, id) => d.state.visits.filter((v) => v.taskId === id && v.status === 'open').map((v) => v.slot).sort();
+
+test('an end date and clearing it reach the other device, also for visits only that one had', async (t) => {
+  const { server, a, b, sync } = await twoDevices();
+  t.after(() => server.close());
+  const { id } = a.state.tasks[0];
+  L.generateVisits(b.state, today, '2027-06-01');
+  await sync(b);
+  setEnd(a, id, '2027-01-15');
+  await sync(a);
+  await sync(b);
+  for (const d of [a, b]) {
+    assert.equal(d.state.tasks.find((x) => x.id === id).end, '2027-01-15');
+    assert.ok(slotsOf(d, id).every((s) => s <= '2027-01-15'), slotsOf(d, id).join());
+  }
+  assert.deepEqual(slotsOf(a, id), slotsOf(b, id));
+  setEnd(b, id, '');
+  await sync(b);
+  const answer = await sync(a);
+  assert.equal(answer.conflicts.length, 0);
+  assert.equal(a.state.tasks.find((x) => x.id === id).end, '');
+  assert.ok(slotsOf(a, id).some((s) => s > '2027-01-15'));
+  assert.deepEqual(slotsOf(a, id), slotsOf(b, id));
+});
+
+test('a device with an old task cannot bring back visits after the end date', async (t) => {
+  const { server, a, b, sync } = await twoDevices();
+  t.after(() => server.close());
+  const { id } = a.state.tasks[0];
+  setEnd(a, id, '2027-01-15');
+  await sync(a);
+  L.generateVisits(b.state, today, '2027-06-01');
+  await sync(b);
+  await sync(a);
+  for (const d of [a, b]) assert.ok(slotsOf(d, id).every((s) => s <= '2027-01-15'), slotsOf(d, id).join());
+});
+
+test('edited jobs are not overwritten or doubled by a second device', async (t) => {
+  const { server, a, b, sync } = await twoDevices();
+  t.after(() => server.close());
+  const recurring = a.state.visits.find((v) => v.taskId);
+  const single = L.makeVisit({ clientId: recurring.clientId, desc: 'Losse klus', date: '2027-01-05', touched: true });
+  single.checklist = [{ text: single.desc, done: false }];
+  a.state.visits.push(single);
+  await sync(a);
+  await sync(b);
+  const count = a.state.visits.length;
+  L.editVisit(recurring, { desc: 'Aangepast', date: '2027-01-07', hours: 4 });
+  L.editVisit(single, { desc: 'Andere klus', date: '2027-01-08' });
+  await sync(a);
+  // The other device has not seen the edits and changes the series.
+  b.state.tasks.find((x) => x.id === recurring.taskId).priceCents = 9900;
+  L.regenerateTask(b.state, recurring.taskId, today);
+  await sync(b);
+  await sync(a);
+  await sync(b);
+  for (const d of [a, b]) {
+    assert.equal(d.state.visits.length, count);
+    const one = visitById(d, recurring.id);
+    assert.deepEqual([one.desc, one.date, one.hours, one.touched], ['Aangepast', '2027-01-07', 4, true]);
+    assert.deepEqual(one.checklist.map((c) => c.text), recurring.checklist.map((c) => c.text));
+    assert.deepEqual(visitById(d, single.id).checklist.map((c) => c.text), ['Andere klus']);
+    assert.deepEqual([visitById(d, single.id).desc, visitById(d, single.id).date], ['Andere klus', '2027-01-08']);
+    assert.equal(d.state.visits.filter((v) => v.taskId === recurring.taskId && v.slot === recurring.slot).length, 1);
+  }
+});
+
+test('a task stored before end dates existed does not erase an end date set elsewhere', async (t) => {
+  const { server, a, b, sync, db } = await twoDevices();
+  t.after(() => server.close());
+  const { id } = a.state.tasks[0];
+  const key = `task:${id}`;
+  db.prepare("UPDATE records SET data = json_remove(data, '$.end') WHERE key = ?").run(key);
+  for (const d of [a, b]) delete d.base[key].end;
+  setEnd(a, id, '2027-01-15');
+  await sync(a);
+  const answer = await sync(b);
+  assert.equal(answer.conflicts.length, 0);
+  assert.equal(b.state.tasks.find((x) => x.id === id).end, '2027-01-15');
+});

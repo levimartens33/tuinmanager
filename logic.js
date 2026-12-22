@@ -80,14 +80,26 @@ export const fmtDate = (s) => (isDate(s) ? `${s.slice(8)}/${s.slice(5, 7)}/${s.s
 
 /* ---------- recurrence ---------- */
 
+const MONTH_STEP = { q: 3, h: 6 };
+
+/** Months (1-12) a task can fall in: quarterly and half-yearly follow from the start date. */
+export function slotMonths(freq, start) {
+  const all = Array.from({ length: 12 }, (_, i) => i + 1);
+  const step = MONTH_STEP[freq];
+  if (!step || !isDate(start)) return all;
+  const first = Number(start.slice(5, 7));
+  return all.filter((m) => (m - first) % step === 0);
+}
+
 /** Dates on which a recurring task falls, within [from, to]. */
 export function taskSlots(task, from, to) {
   const out = [];
   if (!isDate(task.start) || !isDate(from) || !isDate(to)) return out;
   const months = new Set(task.months);
   const weeks = /^w([1-4])$/.exec(task.freq);
-  const monthStep = task.freq === 'q' ? 3 : task.freq === 'h' ? 6 : 0;
+  const monthStep = MONTH_STEP[task.freq] || 0;
   if (!weeks && !monthStep) return out;
+  if (isDate(task.end) && task.end < to) to = task.end;
   let k = 0;
   if (weeks) {
     const step = Number(weeks[1]) * 7;
@@ -172,6 +184,24 @@ export function moveVisit(visit, date) {
   visit.touched = true;
   return true;
 }
+
+/**
+ * Changes the planning data of one open visit; registered work stays. A change marks it touched, so
+ * its task never replaces it. The checklist item that repeats the description follows along.
+ */
+export function editVisit(visit, fields) {
+  if (visit.status !== 'open' || (fields.date !== undefined && !isDate(fields.date))) return false;
+  if (!Object.keys(fields).some((k) => fields[k] !== visit[k])) return false;
+  if (fields.desc !== undefined) {
+    for (const item of visit.checklist) if (item.text === visit.desc) item.text = fields.desc;
+  }
+  Object.assign(visit, fields, { touched: true });
+  return true;
+}
+
+/** The checklist a finished visit leaves to its task. A description changed for one visit stays there. */
+export const taskChecklist = (task, visit) =>
+  visit.checklist.map((c) => (c.text === visit.desc ? task.desc : c.text));
 
 /** Keeps a tombstone so the slot is not generated again. Returns photo ids to delete. */
 export function deleteVisit(visit) {
@@ -487,7 +517,7 @@ function fill(def, raw) {
 }
 
 const CLIENT = { id: '', name: '', contact: '', street: '', zip: '', city: '', phone: '', email: '', vat: '', notes: '', archived: false, rateCents: null, materialPrices: {} };
-const TASK = { id: '', clientId: '', desc: '', freq: 'w2', months: [], start: '', since: '', hours: 1, billing: 'fixed', priceCents: 0, checklist: [] };
+const TASK = { id: '', clientId: '', desc: '', freq: 'w2', months: [], start: '', end: '', since: '', hours: 1, billing: 'fixed', priceCents: 0, checklist: [] };
 
 export function normalizeState(raw) {
   const base = defaultState();
