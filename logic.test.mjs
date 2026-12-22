@@ -56,6 +56,20 @@ test('months a task can fall in follow from the start date for quarterly and hal
   assert.deepEqual(slots('2027-01-12', 'q', '2027-01-01', '2027-12-31', [1, 4, 10]), ['2027-01-12', '2027-04-12', '2027-10-12']);
 });
 
+test('a task runs without end unless it has an end date, which is inclusive', () => {
+  assert.equal(slots('2027-01-12', 'q', '2036-01-01', '2036-12-31').length, 4);
+  const task = { start: '2027-01-12', freq: 'q', months: ALL, end: '2027-07-12' };
+  assert.deepEqual(L.taskSlots(task, '2027-01-01', '2029-01-01'), ['2027-01-12', '2027-04-12', '2027-07-12']);
+});
+
+test('setting an end date removes the untouched visits after it', () => {
+  const s = stateWithTask('2027-04-05');
+  L.moveVisit(s.visits[3], '2027-04-28');
+  s.tasks[0].end = '2027-04-12';
+  L.regenerateTask(s, 't1', '2027-04-05');
+  assert.deepEqual(dates(s).sort(), ['2027-04-05', '2027-04-12', '2027-04-28']);
+});
+
 test('at least 8 weeks ahead, and regeneration never duplicates', () => {
   const s = stateWithTask('2026-12-22');
   assert.ok(dates(s).at(-1) >= L.addDays('2026-12-22', 56));
