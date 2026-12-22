@@ -1,5 +1,5 @@
 // Network first, cache as fallback: updates arrive when online, the app keeps working offline.
-const CACHE = 'tuinplanner-v6';
+const CACHE = 'tuinplanner-v7';
 const FILES = [
   './', './index.html', './style.css', './app.js', './logic.js', './store.js',
   './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png',
