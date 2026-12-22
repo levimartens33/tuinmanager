@@ -334,3 +334,30 @@ test('data without client rates loads, and inherited prices survive a reload', (
   assert.equal(clean.rateCents, null);
   assert.deepEqual(clean.materialPrices, { c: 5 });
 });
+
+test('editing one recurring visit keeps its work and leaves the series alone', () => {
+  const s = stateWithTask('2027-04-05');
+  const [first, second] = s.visits;
+  const count = s.visits.length;
+  Object.assign(first, { minutes: 45, remarks: 'nat' });
+  first.checklist[0].done = true;
+  first.checklist.push({ text: 'Eigen punt', done: false });
+  assert.equal(L.editVisit(first, { desc: 'Maaien en snoeien', date: '2027-04-07', hours: 3 }), true);
+  assert.deepEqual(first.checklist.map((c) => [c.text, c.done]), [['Maaien en snoeien', true], ['Eigen punt', false]]);
+  assert.deepEqual([first.minutes, first.remarks, first.touched], [45, 'nat', true]);
+  assert.equal(second.desc, 'Maaien');
+  assert.deepEqual(L.taskChecklist(s.tasks[0], first), ['Maaien', 'Eigen punt']);
+  L.regenerateTask(s, 't1', '2027-04-05');
+  assert.equal(s.visits.length, count);
+  assert.equal(s.visits.filter((v) => v.slot === first.slot).length, 1);
+  assert.equal(s.visits.find((v) => v.id === first.id).date, '2027-04-07');
+});
+
+test('editing without a change, or a finished visit, does nothing', () => {
+  const [v] = stateWithTask('2027-04-05').visits;
+  assert.equal(L.editVisit(v, { desc: v.desc, date: v.date, hours: v.hours }), false);
+  assert.equal(v.touched, false);
+  v.status = 'done';
+  assert.equal(L.editVisit(v, { desc: 'Anders' }), false);
+  assert.equal(v.desc, 'Maaien');
+});

@@ -613,32 +613,44 @@ function readHours(el) {
   return n;
 }
 
-function jobDialog({ date, clientId }) {
+/** A new one-off job, or with `visit` the planning data of an open one. */
+function jobDialog({ date, clientId, visit }) {
   const clients = activeClients();
+  // The client of a job may have been archived since it was planned.
+  const own = visit && clientById(visit.clientId);
+  if (own?.archived) clients.push(own);
   if (!clients.length) {
     toast('Voeg eerst een klant toe.');
     go('klanten');
     return;
   }
-  const client = select(clients.map((c) => [c.id, c.name]), clientId || clients[0].id);
-  const desc = input('');
-  const when = input(date, { type: 'date' });
-  const hours = decimalInput('1');
-  const billing = billingFields({}, client.value);
+  const recurring = Boolean(visit?.taskId);
+  const client = select(clients.map((c) => [c.id, c.name]), visit?.clientId || clientId || clients[0].id, { disabled: recurring });
+  const desc = input(visit?.desc);
+  const when = input(visit?.date || date, { type: 'date' });
+  const hours = decimalInput(L.decStr(visit?.hours ?? 1));
+  const billing = billingFields(visit || {}, client.value);
   client.addEventListener('change', () => billing.setClient(client.value));
-  dialog('Eenmalige klus', h('div', { class: 'stack' },
+  const title = visit ? 'Klus bewerken' : 'Eenmalige klus';
+  dialog(title, h('div', { class: 'stack' },
+    recurring ? h('div', { class: 'note' }, 'Deze beurt komt uit terugkerend onderhoud. Je wijzigt alleen deze beurt. De reeks pas je aan op de klantfiche.') : null,
     field('Klant', client), field('Omschrijving', desc), field('Datum', when), field('Geschatte uren', hours), billing.nodes), [
     {
-      label: 'Inplannen', cls: 'btn primary', run() {
+      label: visit ? 'Bewaren' : 'Inplannen', cls: 'btn primary', run() {
         if (!desc.value.trim()) throw new Error('Vul een omschrijving in.');
         if (!L.isDate(when.value)) throw new Error('Kies een datum.');
-        const visit = L.makeVisit({
+        const data = {
           clientId: client.value, desc: desc.value.trim(), date: when.value, hours: readHours(hours),
-          touched: true, ...billing.read(),
-        });
-        visit.checklist = [{ text: visit.desc, done: false }];
-        update(() => state.visits.push(visit));
-        toast(`Klus ingepland op ${L.fmtDayYear(visit.date)}.`);
+          ...billing.read(),
+        };
+        if (visit) {
+          update(() => { L.editVisit(visit, data); });
+          return;
+        }
+        const added = L.makeVisit({ ...data, touched: true });
+        added.checklist = [{ text: added.desc, done: false }];
+        update(() => state.visits.push(added));
+        toast(`Klus ingepland op ${L.fmtDayYear(added.date)}.`);
       },
     },
     { label: 'Annuleren' },
@@ -977,7 +989,7 @@ function startDraft(clientId, visitIds) {
 function finishVisit(v, workDate) {
   if (state.timer?.visitId === v.id) stopTimer();
   if (v.billing === 'hourly' && !v.minutes) { persist(); render(); toast('Vul eerst de gewerkte tijd in.'); return; }
-  if (!L.isDate(workDate)) { toast('Kies de datum van het werk.'); return; }
+  if (!L.isDate(workDate)) { toast('Kies wanneer het werk is uitgevoerd.'); return; }
   update(() => {
     v.status = 'done';
     v.touched = true;
@@ -986,7 +998,7 @@ function finishVisit(v, workDate) {
     // Remember the checklist for the next visits of this task.
     const task = state.tasks.find((t) => t.id === v.taskId);
     if (task) {
-      task.checklist = v.checklist.map((c) => c.text);
+      task.checklist = L.taskChecklist(task, v);
       for (const other of state.visits) {
         if (other.taskId === task.id && other.status === 'open' && !other.touched) {
           other.checklist = task.checklist.map((text) => ({ text, done: false }));
@@ -1136,10 +1148,11 @@ function viewWorkOrder(id) {
       client ? h('div', { class: 'row' },
         h('a', { class: 'btn', href: `#klant/${client.id}` }, 'Klantfiche'),
         client.phone ? h('a', { class: 'btn', href: telHref(client.phone) }, 'Bellen') : null) : null,
+      locked ? null : btn('Klus bewerken', () => jobDialog({ visit: v })),
       time, checks, materials,
       ], [
       card(h('h2', null, "Foto's"), photoBlock('before', 'Voor'), photoBlock('after', 'Na')),
-      card(field('Opmerkingen', remarks), locked ? null : field('Datum van het werk', workDate)),
+      card(field('Opmerkingen', remarks), locked ? null : field('Uitgevoerd op', workDate, `Gepland op ${L.fmtDayYear(v.date)}.`)),
       summary,
       !locked ? [
         btn('Werkbon afsluiten', () => finishVisit(v, workDate.value), 'btn primary big-action'),
