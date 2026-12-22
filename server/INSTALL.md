@@ -36,7 +36,7 @@ De server luistert enkel op 127.0.0.1:8787. Met Tailscale:
     tailscale serve --bg 8787
 
 Zet in de beheerpagina HTTPS-certificaten aan, zet "key expiry" van deze machine uit en deel enkel deze machine
-met je schoonbroer. Hij opent `https://<machine>.<tailnet>.ts.net/`.
+met de tweede gebruiker. Die opent `https://<machine>.<tailnet>.ts.net/`.
 
 Stap je later over op iets anders, dan verandert alleen deze stap. Let op: een nieuw adres betekent op elk toestel
 een lege app; daar meld je je opnieuw aan en haal je alles van de server. Synchroniseer eerst.
