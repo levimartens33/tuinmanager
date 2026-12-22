@@ -244,13 +244,18 @@ async function connect(name, password) {
     return;
   }
   const finish = async () => {
+    state.settings.welcomed = true;
     await persist();
     await syncNow(true);
     render();
     toast('Verbonden met de server.');
   };
   if (empty) {
-    confirmDialog('Server vullen?', `De server is nog leeg. De gegevens van dit toestel (${state.clients.length} klanten, ${state.invoices.length} facturen) worden de gemeenschappelijke gegevens.`, 'Vullen', async () => {
+    // Filling the server with nothing would later replace the real data on other devices.
+    const bare = !state.clients.length && !state.invoices.length;
+    confirmDialog(bare ? 'Leeg beginnen op de server?' : 'Server vullen?', bare
+      ? 'De server en dit toestel zijn nog leeg. Staan je gegevens in een andere app, kies dan Annuleren, zet daar eerst de back-up van terug en verbind daarna.'
+      : `De server is nog leeg. De gegevens van dit toestel (${state.clients.length} klanten, ${state.invoices.length} facturen) worden de gemeenschappelijke gegevens.`, bare ? 'Leeg beginnen' : 'Vullen', async () => {
       await S.upload(token, state);
       state.sync = S.connection(token, name, state);
       state.sync.uploaded = Object.keys(await db.allPhotos());
@@ -283,6 +288,15 @@ function conflictSubject(key) {
 function dismissConflict(conflict) {
   state.sync.conflicts = state.sync.conflicts.filter((c) => c.id !== conflict.id);
   state.sync.dismiss.push(conflict.id);
+}
+
+function connectDialog() {
+  const name = input('', { autocapitalize: 'none', autocomplete: 'username' });
+  const password = input('', { type: 'password', autocomplete: 'current-password' });
+  dialog('Verbinden met de server', h('div', { class: 'stack' }, field('Naam', name), field('Wachtwoord', password)), [
+    { label: 'Verbinden', cls: 'btn primary', run: () => connect(name.value.trim(), password.value) },
+    { label: 'Annuleren' },
+  ]);
 }
 
 function syncCard() {
@@ -443,14 +457,23 @@ function backupNudge() {
 }
 
 function welcomeCard() {
+  const choice = (control, hint) => [control, muted(hint)];
+  const loadExample = () => update(() => L.addExampleData(state, today));
   return card(
     h('h2', null, 'Welkom bij Tuinmanager'),
-    h('p', null, 'Plan je onderhoud, vul werkbonnen in en maak facturen. Alles blijft op dit toestel.'),
+    h('p', null, syncAvailable
+      ? 'Plan je onderhoud, vul werkbonnen in en maak facturen. Verbonden met de server delen gsm en computer dezelfde gegevens.'
+      : 'Plan je onderhoud, vul werkbonnen in en maak facturen. Alles blijft op dit toestel.'),
     muted('Proefmodus staat aan: facturen krijgen het stempel PROEF tot je dat uitzet bij Instellingen.'),
-    btn('Bedrijfsgegevens invullen', () => { state.settings.welcomed = true; persist(); go('instellingen'); }, 'btn primary'),
-    btn('Voorbeeldgegevens laden', () => update(() => L.addExampleData(state, today))),
-    syncAvailable ? btn('Verbinden met de server', () => { state.settings.welcomed = true; persist(); go('instellingen'); }) : null,
-    btn('Leeg beginnen', () => update(() => { state.settings.welcomed = true; })));
+    syncAvailable ? choice(btn('Verbinden met de server', connectDialog, 'btn primary'),
+      'Aanmelden om gegevens te delen tussen je toestellen.') : null,
+    choice(fileButton('Back-up terugzetten', { accept: '.json,application/json' }, restoreBackup),
+      'Gegevens overnemen uit een andere of oude app.'),
+    choice(btn('Bedrijfsgegevens invullen', () => { state.settings.welcomed = true; persist(); go('instellingen'); },
+      syncAvailable ? 'btn' : 'btn primary'), 'Nieuw beginnen met je eigen zaak.'),
+    choice(btn('Voorbeeldgegevens laden', loadExample), 'Uitproberen met verzonnen klanten.'),
+    choice(btn('Leeg beginnen', () => update(() => { state.settings.welcomed = true; })),
+      syncAvailable ? 'Zonder server: alles blijft op dit toestel.' : 'Zelf klanten toevoegen.'));
 }
 
 function rainPanel() {
