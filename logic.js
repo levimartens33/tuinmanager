@@ -80,13 +80,24 @@ export const fmtDate = (s) => (isDate(s) ? `${s.slice(8)}/${s.slice(5, 7)}/${s.s
 
 /* ---------- recurrence ---------- */
 
+const MONTH_STEP = { q: 3, h: 6 };
+
+/** Months (1-12) a task can fall in: quarterly and half-yearly follow from the start date. */
+export function slotMonths(freq, start) {
+  const all = Array.from({ length: 12 }, (_, i) => i + 1);
+  const step = MONTH_STEP[freq];
+  if (!step || !isDate(start)) return all;
+  const first = Number(start.slice(5, 7));
+  return all.filter((m) => (m - first) % step === 0);
+}
+
 /** Dates on which a recurring task falls, within [from, to]. */
 export function taskSlots(task, from, to) {
   const out = [];
   if (!isDate(task.start) || !isDate(from) || !isDate(to)) return out;
   const months = new Set(task.months);
   const weeks = /^w([1-4])$/.exec(task.freq);
-  const monthStep = task.freq === 'q' ? 3 : task.freq === 'h' ? 6 : 0;
+  const monthStep = MONTH_STEP[task.freq] || 0;
   if (!weeks && !monthStep) return out;
   let k = 0;
   if (weeks) {

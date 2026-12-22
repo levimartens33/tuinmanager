@@ -736,6 +736,12 @@ function freqText(task) {
   return `${freq.toLowerCase()} · ${L.decStr(task.hours)} u · ${price}`;
 }
 
+function monthsText(task) {
+  const possible = L.slotMonths(task.freq, task.start);
+  const active = possible.filter((m) => task.months.includes(m));
+  return active.length === 12 ? 'Het hele jaar' : active.map((m) => L.MONTH_NAMES[m - 1]).join(', ');
+}
+
 function taskDialog(clientId, task) {
   const desc = input(task?.desc);
   const freq = select(L.FREQS, task?.freq || 'w2');
@@ -744,6 +750,10 @@ function taskDialog(clientId, task) {
   const billing = billingFields(task || {}, clientId);
   const chosen = new Set(task?.months || [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   const preview = h('p', { class: 'preview' });
+  const startLabel = h('span');
+  const monthsLabel = h('span', { class: 'label' });
+  const monthsHint = muted('Tik een maand uit om die beurt over te slaan.');
+  const shownMonths = () => L.slotMonths(freq.value, start.value);
   const showPreview = () => {
     const from = L.isDate(start.value) && start.value > today ? start.value : today;
     const next = L.taskSlots({ start: start.value, freq: freq.value, months: [...chosen] }, from, L.addDays(from, 800)).slice(0, 4);
@@ -758,19 +768,30 @@ function taskDialog(clientId, task) {
     }, 'toggle', { 'aria-pressed': String(chosen.has(i + 1)) });
     return b;
   }));
-  freq.addEventListener('change', showPreview);
-  start.addEventListener('change', showPreview);
-  showPreview();
+  // Quarterly and half-yearly: only offer the months that follow from the start date. The others
+  // stay in `chosen` untouched, so opening and saving a task never changes its visits.
+  const showMonths = () => {
+    const shown = shownMonths();
+    const fixed = shown.length < 12;
+    [...months.children].forEach((b, i) => { b.hidden = !shown.includes(i + 1); });
+    startLabel.textContent = fixed ? 'Startdatum (bepaalt de maanden en de dag)' : 'Startdatum (bepaalt de weekdag)';
+    monthsLabel.textContent = fixed ? 'Beurten in' : 'In welke maanden?';
+    monthsHint.hidden = !fixed;
+    showPreview();
+  };
+  freq.addEventListener('change', showMonths);
+  start.addEventListener('change', showMonths);
+  showMonths();
   dialog(task ? 'Onderhoud bewerken' : 'Nieuw terugkerend onderhoud', h('div', { class: 'stack' },
-    field('Omschrijving', desc), field('Hoe vaak?', freq), field('Startdatum (bepaalt de weekdag)', start),
-    h('span', { class: 'label' }, 'In welke maanden?'), months, preview,
+    field('Omschrijving', desc), field('Hoe vaak?', freq), field(startLabel, start),
+    monthsLabel, months, monthsHint, preview,
     field('Geschatte uren per beurt', hours), billing.nodes,
     task ? muted('Wijzigingen gelden voor toekomstige beurten die je nog niet verplaatst, ingevuld of verwijderd hebt.') : null), [
     {
       label: 'Bewaren', cls: 'btn primary', run() {
         if (!desc.value.trim()) throw new Error('Vul een omschrijving in.');
         if (!L.isDate(start.value)) throw new Error('Kies een startdatum.');
-        if (!chosen.size) throw new Error('Kies minstens één maand.');
+        if (!shownMonths().some((m) => chosen.has(m))) throw new Error('Kies minstens één maand.');
         const data = {
           desc: desc.value.trim(), freq: freq.value, start: start.value, months: [...chosen].sort((a, b) => a - b),
           hours: readHours(hours), ...billing.read(),
@@ -850,7 +871,7 @@ function viewClient(id) {
           tasks.map((t) => card(
             h('strong', null, t.desc),
             h('span', { class: 'muted' }, freqText(t)),
-            h('span', { class: 'muted' }, t.months.length === 12 ? 'Het hele jaar' : t.months.map((m) => L.MONTH_NAMES[m - 1]).join(', ')),
+            h('span', { class: 'muted' }, monthsText(t)),
             h('div', { class: 'row' },
               btn('Bewerken', () => taskDialog(id, t)),
               btn('Stoppen', () => confirmDialog('Onderhoud stoppen?', `"${t.desc}" wordt niet meer ingepland. Afgewerkte en ingevulde werkbonnen blijven.`, 'Stoppen', () => update(() => {

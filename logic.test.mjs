@@ -47,6 +47,15 @@ test('quarterly, half-yearly and active months', () => {
   assert.deepEqual(slots('2027-10-18', 'w2', '2027-10-18', '2028-03-20', [3, 10]), ['2027-10-18', '2028-03-06', '2028-03-20']);
 });
 
+test('months a task can fall in follow from the start date for quarterly and half-yearly', () => {
+  assert.deepEqual(L.slotMonths('q', '2027-01-12'), [1, 4, 7, 10]);
+  assert.deepEqual(L.slotMonths('q', '2027-11-30'), [2, 5, 8, 11]);
+  assert.deepEqual(L.slotMonths('h', '2027-09-01'), [3, 9]);
+  assert.equal(L.slotMonths('w2', '2027-01-12').length, 12);
+  assert.equal(L.slotMonths('q', '').length, 12);
+  assert.deepEqual(slots('2027-01-12', 'q', '2027-01-01', '2027-12-31', [1, 4, 10]), ['2027-01-12', '2027-04-12', '2027-10-12']);
+});
+
 test('at least 8 weeks ahead, and regeneration never duplicates', () => {
   const s = stateWithTask('2026-12-22');
   assert.ok(dates(s).at(-1) >= L.addDays('2026-12-22', 56));
