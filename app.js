@@ -1992,6 +1992,18 @@ function clientFilter() {
     { class: 'client-filter', 'aria-label': 'Filter op klant', onchange: (e) => { followClient = e.target.value; render(); } });
 }
 
+/** One status as a column of the board. */
+function statusColumn(view, g) {
+  const id = `${view}/${g.key}`;
+  const cut = g.done && !showAll.has(id);
+  return h('section', { class: `column${g.done ? ' done' : ''}`, 'aria-label': g.title },
+    h('h2', null, `${g.title} (${g.rows.length})`),
+    g.rows.length ? h('div', { class: 'docs' }, (cut ? g.rows.slice(0, DONE_SHOWN) : g.rows).map(docRow)) : muted('Niets.'),
+    g.done && g.rows.length > DONE_SHOWN
+      ? btn(cut ? 'Toon alle' : 'Toon minder', () => { if (cut) showAll.add(id); else showAll.delete(id); render(); }, 'btn link')
+      : null);
+}
+
 /**
  * One step of Opvolging, sorted by status: what still needs work on top, finished at the bottom.
  * groups: [{ key, title, rows, done }]; rows are docRow objects with a clientId.
@@ -2014,14 +2026,20 @@ function followUp({ view, create, groups, empty, extra = [] }) {
         ? btn(cut ? 'Toon alle' : 'Toon minder', () => { if (cut) showAll.add(id); else showAll.delete(id); render(); }, 'btn link')
         : null);
   });
+  // On a wide screen a board with one column per status; on a phone the list with a status filter.
+  const body = wide.matches
+    ? [...extra, h('div', { class: 'board' }, mine.map((g) => statusColumn(view, g))), total ? null : muted(followClient ? 'Niets voor deze klant.' : empty)]
+    : [
+      h('div', { class: 'status-bar', role: 'group', 'aria-label': 'Filter op status' },
+        chip('all', 'Alle', total), mine.map((g) => chip(g.key, g.short || g.title, g.rows.length))),
+      ...extra,
+      h('div', { class: 'stack groups' }, list.length ? list : muted(followClient ? 'Niets voor deze klant.' : empty)),
+    ];
   return [
     flow(view),
     draftNote(),
     h('div', { class: 'toolbar' }, create, filter),
-    h('div', { class: 'status-bar', role: 'group', 'aria-label': 'Filter op status' },
-      chip('all', 'Alle', total), mine.map((g) => chip(g.key, g.short || g.title, g.rows.length))),
-    ...extra,
-    h('div', { class: 'stack groups' }, list.length ? list : muted(followClient ? 'Niets voor deze klant.' : empty)),
+    ...body,
     demo || state.quotes.length || state.invoices.length ? null : btn('Voorbeeld met elke status bekijken', startDemo, 'btn link'),
   ];
 }
@@ -2930,7 +2948,7 @@ async function start() {
   });
   // These screens are built differently for phone and desktop width.
   wide.addEventListener('change', () => {
-    if (/^view-(planning|klanten)$/.test($main.className)) render();
+    if (/^view-(planning|klanten|offertes|werkbonnen|facturen)$/.test($main.className)) render();
   });
   setInterval(() => {
     const el = document.getElementById('timer');
