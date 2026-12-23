@@ -35,6 +35,7 @@ De tab **Materiaal** bevat een standaardlijst met gewone eenheden, zonder prijze
 
 ## Werkbonnen en gedeeltelijk factureren
 
+- Op een breed scherm is elk van de drie (Offertes, Werkbonnen, Facturen) bij **Opvolging** een bord met één kolom per status; op een gsm een lijst.
 - Onder **Opvolging** staan offertes, werkbonnen en facturen, met een filter op klant en op status, en links naar de vorige en volgende stap.
 - De app kan niet zien of een bericht echt vertrokken is. Na "Delen" staat een offerte of factuur op doorgestuurd; bij afdrukken of bewaren tik je dat zelf aan.
 - **Voorbeeld bekijken** (bij Instellingen) toont verzonnen gegevens in elke status. Ze worden niet bewaard.
