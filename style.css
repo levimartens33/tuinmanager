@@ -90,7 +90,12 @@ button:disabled { opacity: .55; cursor: default; }
 .two { display: grid; grid-template-columns: 1.6fr 1fr; gap: 8px; align-items: end; }
 .two.even { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .add-lines > * { flex: 1 1 130px; white-space: nowrap; }
-.sign { height: 56px; border-bottom: 1px solid var(--line-2); }
+.sign { min-height: 56px; border-bottom: 1px solid var(--line-2); }
+.signature { display: block; width: 100%; max-width: 260px; aspect-ratio: 3; fill: none; stroke: var(--text); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+/* touch-action: drawing must not scroll the dialog. */
+.sign-pad { display: block; width: 100%; aspect-ratio: 3; background: #fff; border: 2px dashed var(--line-2); border-radius: 10px; touch-action: none; cursor: crosshair; }
+dialog .card .between > span:first-child { min-width: 0; }
+a.btn { font-size: 16px; }
 dialog .item input.qty { width: 80px; flex: none; text-align: center; }
 .total { font-weight: 700; font-size: 17px; }
 .big { font-family: var(--title-font); font-size: 28px; font-weight: 700; margin: 0 auto; }
@@ -158,7 +163,8 @@ strong.who { font-size: 16px; }
 .doc-badges { grid-area: badges; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .doc-badges .badge { align-self: flex-end; }
 .doc-links { grid-area: links; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; }
-.doc-action { grid-area: action; min-height: 44px; margin-top: 4px; font-size: 14px; }
+.doc-actions { grid-area: action; display: flex; gap: 8px; margin-top: 4px; }
+.doc-actions .btn { flex: 1; min-height: 44px; font-size: 14px; }
 
 /* planning */
 .agenda { display: flex; flex-direction: column; gap: 8px; }
@@ -276,7 +282,8 @@ dialog h2 { margin: 0; font-size: 19px; }
   .doc-amount:empty { display: block; }
   .doc-badges { align-items: flex-start; }
   .doc-badges .badge { align-self: flex-start; }
-  .doc-action { margin-top: 0; min-height: 40px; }
+  .doc-actions { margin-top: 0; flex-direction: column; gap: 4px; }
+  .doc-actions .btn { flex: none; min-height: 40px; }
 
   .calendar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; max-width: none; }
   .day { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 320px; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 6px; }
@@ -313,8 +320,8 @@ dialog h2 { margin: 0; font-size: 19px; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; align-items: start; }
 
   .photos figure img { max-width: 420px; }
-  .view-factuur > .a4, .view-offerte > .a4 { max-width: 800px; flex: none; padding: 32px; font-size: 14px; }
-  .view-factuur > .no-print, .view-offerte > .no-print { max-width: 800px; }
+  .view-factuur > .a4, .view-offerte > .a4, .view-bonblad > .a4 { max-width: 800px; flex: none; padding: 32px; font-size: 14px; }
+  .view-factuur > .no-print, .view-offerte > .no-print, .view-bonblad > .no-print { max-width: 800px; }
 }
 
 /* Too narrow for four columns: the action moves under the row. */
@@ -336,12 +343,12 @@ dialog h2 { margin: 0; font-size: 19px; }
 
 /* Invoice beside its actions once there is room for a readable page. */
 @media screen and (min-width: 1150px) {
-  main.view-factuur, main.view-offerte { display: grid; grid-template-columns: minmax(0, 800px) minmax(260px, 340px); grid-template-rows: auto auto auto auto 1fr; align-content: start; align-items: start; }
-  main.view-offerte > .back , main.view-factuur > .back { grid-column: 1 / -1; justify-self: start; }
-  main.view-offerte > .demo, main.view-factuur > .demo { grid-column: 1 / -1; max-width: none; }
-  main.view-offerte > .demo ~ .a4, main.view-factuur > .demo ~ .a4 { grid-row: 3 / span 4; }
-  main.view-offerte > .a4 , main.view-factuur > .a4 { grid-column: 1; grid-row: 2 / span 4; }
-  main.view-offerte > .no-print , main.view-factuur > .no-print { grid-column: 2; }
+  main.view-factuur, main.view-offerte, main.view-bonblad { display: grid; grid-template-columns: minmax(0, 800px) minmax(260px, 340px); grid-template-rows: auto auto auto auto 1fr; align-content: start; align-items: start; }
+  main.view-offerte > .back , main.view-factuur > .back, main.view-bonblad > .back { grid-column: 1 / -1; justify-self: start; }
+  main.view-offerte > .demo, main.view-factuur > .demo, main.view-bonblad > .demo { grid-column: 1 / -1; max-width: none; }
+  main.view-offerte > .demo ~ .a4, main.view-factuur > .demo ~ .a4, main.view-bonblad > .demo ~ .a4 { grid-row: 3 / span 4; }
+  main.view-offerte > .a4 , main.view-factuur > .a4, main.view-bonblad > .a4 { grid-column: 1; grid-row: 2 / span 4; }
+  main.view-offerte > .no-print , main.view-factuur > .no-print, main.view-bonblad > .no-print { grid-column: 2; }
 }
 
 @media print {

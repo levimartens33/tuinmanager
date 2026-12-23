@@ -1,6 +1,8 @@
 // Writes an invoice as an A4 PDF with real text, without libraries. Uses the built-in Helvetica fonts,
 // so nothing has to be embedded and it works offline. No DOM: the logo comes in as JPEG bytes.
 
+import { SIGN_HEIGHT, SIGN_WIDTH, signatureStrokes } from './logic.js';
+
 // Widths per 1000 units for WinAnsi bytes 32-255 (metrics of Liberation Sans, which match Helvetica).
 const WIDTHS = {
   F1: [278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,334,260,334,584,750,556,0,222,556,333,1000,556,556,333,1000,667,333,1000,0,611,0,0,222,222,333,333,350,556,1000,333,1000,500,333,944,0,500,667,278,333,556,556,556,556,260,556,333,737,370,556,584,333,737,552,400,549,333,333,333,576,537,333,333,333,365,556,834,834,834,611,667,667,667,667,667,667,1000,722,667,667,667,667,278,278,278,278,722,722,778,778,778,778,778,584,778,722,722,722,722,667,667,611,556,556,556,556,556,556,889,500,556,556,556,556,278,278,278,278,556,556,556,556,556,556,556,549,611,556,556,556,556,500,556,500],
@@ -144,7 +146,8 @@ export function invoicePdf(doc, logo = null) {
   }
 
   /* lines */
-  const cols = [RIGHT - 165, RIGHT - 82, RIGHT]; // right edges of quantity, price and amount
+  // Right edges of quantity, price and amount; a werkbon only has the quantity, at the far right.
+  const cols = [RIGHT - 165, RIGHT - 82, RIGHT].slice(4 - doc.head.length);
   const descWidth = cols[0] - LEFT - 80;
   const tableHead = () => {
     y += 12;
@@ -190,12 +193,20 @@ export function invoicePdf(doc, logo = null) {
     paragraph([[doc.payment.before, 'F1'], [`${doc.payment.ogm}.`, 'F2']], LEFT, full);
   } else {
     // Room to sign below the last sentence.
-    room(110);
+    room(130);
     for (const sentence of doc.closing) {
       paragraph([[sentence, 'F1']], LEFT, full);
       y += 8;
     }
-    y += 50;
+    if (doc.signature) {
+      // Drawn as lines, 210 wide and 70 high, just above the rule.
+      const scale = 210 / SIGN_WIDTH;
+      const at = ([px, py]) => `${num(LEFT + px * scale)} ${num(PAGE.h - y - py * scale)}`;
+      for (const stroke of signatureStrokes(doc.signature.path)) {
+        ops.push(`${BLACK} RG 1.3 w 1 J 1 j ${at(stroke[0])} m ${(stroke.length > 1 ? stroke.slice(1) : stroke).map((p) => `${at(p)} l`).join(' ')} S`);
+      }
+      y += SIGN_HEIGHT * scale;
+    } else y += 50;
     rule(y);
   }
   if (doc.footer) {
