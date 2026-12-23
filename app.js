@@ -622,7 +622,7 @@ function selectedPanel(from, to) {
 function calendarDay(date, i, visits, hours) {
   return dropTarget(h('section', { class: `day${date === today ? ' today' : ''}`, 'aria-label': `${L.DAY_LONG[i]} ${L.fmtDay(date).slice(3)}` },
     h('h2', null, h('button', { type: 'button', class: 'day-open', onclick: () => openDay(date) },
-      L.DAY_LONG[i], h('span', { class: 'muted' }, L.fmtDay(date).slice(3)))),
+      L.DAY_LONG[i], h('span', { class: 'muted' }, `${L.fmtDay(date).slice(3)}${date === today ? ' · vandaag' : ''}`))),
     h('span', { class: hours > 8 ? 'load full' : 'load' }, hours ? `${L.decStr(hours)} u${hours > 8 ? ' · te vol' : ''}` : 'vrij'),
     visits.map((v) => calendarCard(v)),
     btn('+ klus', () => jobDialog({ date }), 'btn link', { 'aria-label': `Klus toevoegen op ${L.fmtDay(date)}` })), date);
@@ -642,13 +642,13 @@ function weekView() {
     // An empty day takes one line.
     if (!visits.length) {
       return h('section', { class: `card free${date === today ? ' today' : ''}` },
-        h('h2', null, h('button', { type: 'button', class: 'day-open', onclick: () => openDay(date) }, `${L.DAY_LONG[i]} ${L.fmtDay(date).slice(3)}`)),
+        h('h2', null, h('button', { type: 'button', class: 'day-open', onclick: () => openDay(date) }, `${L.DAY_LONG[i]} ${L.fmtDay(date).slice(3)}`), date === today ? ' · vandaag' : null),
         h('span', { class: 'load' }, 'vrij'),
         btn('+ klus', () => jobDialog({ date }), 'btn link', { 'aria-label': `Klus toevoegen op ${L.fmtDay(date)}` }));
     }
     return h('section', { class: `card${date === today ? ' today' : ''}` },
       h('div', { class: 'between' },
-        h('h2', null, h('button', { type: 'button', class: 'day-open', onclick: () => openDay(date) }, `${L.DAY_LONG[i]} ${L.fmtDay(date).slice(3)}`)),
+        h('h2', null, h('button', { type: 'button', class: 'day-open', onclick: () => openDay(date) }, `${L.DAY_LONG[i]} ${L.fmtDay(date).slice(3)}`), date === today ? ' · vandaag' : null),
         h('span', { class: hours > 8 ? 'load full' : 'load' }, hours ? `${L.decStr(hours)} u${hours > 8 ? ' · te vol' : ''}` : 'vrij')),
       visits.map(weekVisit),
       btn('+ klus', () => jobDialog({ date }), 'btn link', { 'aria-label': `Klus toevoegen op ${L.fmtDay(date)}` }));
