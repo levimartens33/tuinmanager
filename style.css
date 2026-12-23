@@ -108,6 +108,8 @@ dialog .item input.qty { width: 80px; flex: none; text-align: center; }
 .load.full { color: var(--warn); }
 .chip { min-height: 48px; text-align: left; padding: 8px 0; border: 0; border-bottom: 1px solid var(--line); background: none; font-size: 15px; overflow-wrap: anywhere; }
 .chip.on { background: var(--tint); padding-inline: 8px; }
+/* In the week view only days are separated by a line, not the visits within a day. */
+.card > .chip { border-bottom: 0; }
 .chip.tick { display: flex; align-items: center; gap: 12px; }
 .chip.tick::before { content: ""; flex: none; width: 24px; height: 24px; border: 2px solid var(--line-2); border-radius: var(--radius); display: flex; align-items: center; justify-content: center; }
 .chip.tick.on { background: none; padding-inline: 0; }
