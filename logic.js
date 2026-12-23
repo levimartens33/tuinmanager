@@ -238,6 +238,19 @@ export function undoRain(state, rain) {
 /** Timer time counts in started quarter hours; under a minute counts as a mis-tap. */
 export const timerMinutes = (ms) => (ms < 60000 ? 0 : Math.ceil(ms / 900000) * 15);
 
+/* ---------- hours noted afterwards ---------- */
+
+/**
+ * Work that was not planned: a finished werkbon by the hour, at the client's rate, ready to invoice.
+ * materials: [{ name, unit, qty, priceCents }].
+ */
+export function loggedVisit({ clientId, date, hours, desc, materials = [] }) {
+  return makeVisit({
+    clientId, date, hours, desc, materials,
+    billing: 'hourly', priceCents: null, minutes: Math.round(hours * 60), status: 'done', touched: true,
+  });
+}
+
 /* ---------- money ---------- */
 
 /** Accepts '1.234,50', '12,5' and '12.5'. Returns NaN for anything else. */
@@ -473,6 +486,38 @@ export function finaliseInvoice(state, draft) {
   state.invoices.push(invoice);
   for (const v of visits) v.invoiceId = invoice.id;
   return invoice;
+}
+
+/** Everything printed on an invoice, as text; the screen and the PDF both use this. */
+export function invoiceText(inv) {
+  const c = inv.company;
+  const k = inv.client;
+  const town = (x) => [x.zip, x.city].filter(Boolean).join(' ');
+  return {
+    title: `Factuur ${inv.number}`,
+    watermark: inv.proef ? 'PROEF – geen geldige factuur' : '',
+    company: {
+      name: c.name,
+      lines: [c.street, town(c), c.vat && `Btw ${c.vat}`, c.iban && `IBAN ${c.iban}`, c.bic && `BIC ${c.bic}`, c.phone, c.email].filter(Boolean),
+    },
+    customer: {
+      name: k.name,
+      lines: [k.contact && `t.a.v. ${k.contact}`, k.street, town(k), k.vat && `Btw ${k.vat}`].filter(Boolean),
+    },
+    meta: [
+      ['Nummer', inv.number], ['Factuurdatum', fmtDate(inv.date)], ['Vervaldag', fmtDate(inv.dueDate)],
+      ...(inv.workDates.length ? [['Datum werken', inv.workDates.map(fmtDate).join(', ')]] : []),
+    ],
+    head: ['Omschrijving', 'Aantal', 'Prijs excl.', 'Bedrag'],
+    rows: inv.lines.map((l) => [l.desc, `${decStr(l.qty)} ${l.unit}`, euro(l.priceCents), euro(l.amountCents)]),
+    totals: [['Subtotaal', euro(inv.subtotalCents)], [`Btw ${inv.rate}%`, euro(inv.vatCents)], ['Te betalen', euro(inv.totalCents)]],
+    vatText: VAT_TEXT[inv.vatMode] || '',
+    payment: {
+      before: `Gelieve ${euro(inv.totalCents)} te betalen voor ${fmtDate(inv.dueDate)}${c.iban ? ` op ${c.iban}` : ''} met vermelding van de gestructureerde mededeling `,
+      ogm: inv.ogm,
+    },
+    footer: inv.footer || '',
+  };
 }
 
 /* ---------- state and backup ---------- */

@@ -82,6 +82,8 @@ button:disabled { opacity: .55; cursor: default; }
 .item.end { justify-content: flex-end; }
 #main .item input.qty { width: 70px; flex: none; text-align: center; padding: 0 4px; }
 .material { display: flex; flex-direction: column; gap: 4px; }
+.two { display: grid; grid-template-columns: 1.6fr 1fr; gap: 8px; align-items: end; }
+dialog .item input.qty { width: 80px; flex: none; text-align: center; }
 .total { font-weight: 700; font-size: 17px; }
 .big { font-family: var(--title-font); font-size: 28px; font-weight: 700; margin: 0 auto; }
 .load { font-size: 13px; font-weight: 600; color: var(--muted); }
