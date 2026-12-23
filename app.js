@@ -421,7 +421,7 @@ function openDay(date) {
 
 const visitsOn = (date) => plannedVisits().filter((v) => v.date === date)
   .sort((a, b) => (a.status === 'done') - (b.status === 'done') || byName(a, b));
-const countText = (n) => (n === 1 ? '1 klus' : `${n} klussen`);
+const countText = (n) => (n === 1 ? '1 werkbon' : `${n} werkbonnen`);
 
 /** The day, week or month on screen. The date field lies on top, so a tap opens the phone's own picker. */
 function periodPicker() {
@@ -514,8 +514,7 @@ function dayView() {
           visits.length ? h('span', { class: hours > 8 ? 'load full' : 'load' }, `${countText(visits.length)} · ${L.decStr(hours)} u`) : null),
         visits.length ? visits.map(visitCard) : empty),
       h('div', { class: 'agenda-actions' },
-        btn('+ Klus', () => jobDialog({ date: planDate }), 'btn primary'),
-        planDate > today ? null : btn('+ Uren noteren', () => hoursDialog({ date: planDate })),
+        btn('+ Werkbon', () => newWorkorder({ date: planDate }), 'btn primary'),
         isToday && !planStaff && visits.some((v) => v.status === 'open') ? btn('Regendag: schuif open werk door', rain, 'btn rain') : null),
       overdue.length ? h('section', { class: 'overdue' },
         h('h2', null, `Nog niet afgewerkt (${overdue.length})`),
@@ -536,7 +535,7 @@ function moveTo(v, date) {
 }
 
 function removeVisit(v, after) {
-  confirmDialog('Klus verwijderen?', `${clientName(v.clientId)} – ${v.desc} op ${L.fmtDayYear(v.date)}. Alleen deze beurt wordt verwijderd, ingevulde gegevens en foto's gaan verloren.`, 'Verwijderen', async () => {
+  confirmDialog('Werkbon verwijderen?', `${clientName(v.clientId)} – ${v.desc} op ${L.fmtDayYear(v.date)}. Alleen deze werkbon wordt verwijderd, ingevulde gegevens en foto's gaan verloren.`, 'Verwijderen', async () => {
     if (state.timer?.visitId === v.id) state.timer = null;
     const photos = L.deleteVisit(v);
     selectedVisit = null;
@@ -625,7 +624,7 @@ function calendarDay(date, i, visits, hours) {
       L.DAY_LONG[i], h('span', { class: 'muted' }, `${L.fmtDay(date).slice(3)}${date === today ? ' · vandaag' : ''}`))),
     h('span', { class: hours > 8 ? 'load full' : 'load' }, hours ? `${L.decStr(hours)} u${hours > 8 ? ' · te vol' : ''}` : 'vrij'),
     visits.map((v) => calendarCard(v)),
-    btn('+ klus', () => jobDialog({ date }), 'btn link', { 'aria-label': `Klus toevoegen op ${L.fmtDay(date)}` })), date);
+    btn('+ werkbon', () => newWorkorder({ date }), 'btn link', { 'aria-label': `Werkbon toevoegen op ${L.fmtDay(date)}` })), date);
 }
 
 function weekView() {
@@ -644,14 +643,14 @@ function weekView() {
       return h('section', { class: `card free${date === today ? ' today' : ''}` },
         h('h2', null, h('button', { type: 'button', class: 'day-open', onclick: () => openDay(date) }, `${L.DAY_LONG[i]} ${L.fmtDay(date).slice(3)}`), date === today ? ' · vandaag' : null),
         h('span', { class: 'load' }, 'vrij'),
-        btn('+ klus', () => jobDialog({ date }), 'btn link', { 'aria-label': `Klus toevoegen op ${L.fmtDay(date)}` }));
+        btn('+ werkbon', () => newWorkorder({ date }), 'btn link', { 'aria-label': `Werkbon toevoegen op ${L.fmtDay(date)}` }));
     }
     return h('section', { class: `card${date === today ? ' today' : ''}` },
       h('div', { class: 'between' },
         h('h2', null, h('button', { type: 'button', class: 'day-open', onclick: () => openDay(date) }, `${L.DAY_LONG[i]} ${L.fmtDay(date).slice(3)}`), date === today ? ' · vandaag' : null),
         h('span', { class: hours > 8 ? 'load full' : 'load' }, hours ? `${L.decStr(hours)} u${hours > 8 ? ' · te vol' : ''}` : 'vrij')),
       visits.map(weekVisit),
-      btn('+ klus', () => jobDialog({ date }), 'btn link', { 'aria-label': `Klus toevoegen op ${L.fmtDay(date)}` }));
+      btn('+ werkbon', () => newWorkorder({ date }), 'btn link', { 'aria-label': `Werkbon toevoegen op ${L.fmtDay(date)}` }));
   });
   return {
     nodes: wide.matches ? [
@@ -703,13 +702,13 @@ function monthView() {
 /* ---------- billing fields shared by task and job dialogs ---------- */
 
 function billingFields(item, clientId) {
-  const billing = select([['fixed', 'Vaste prijs per beurt'], ['hourly', 'Uurtarief']], item.billing || 'fixed');
+  const billing = select([['fixed', 'Vaste prijs per werkbon'], ['hourly', 'Uurtarief']], item.billing || 'fixed');
   const price = decimalInput(item.priceCents != null && item.billing !== 'hourly' ? L.centsStr(item.priceCents) : '');
   // Left empty, an hourly price follows the client's rate.
   const rate = decimalInput(item.billing === 'hourly' && item.priceCents != null ? L.centsStr(item.priceCents) : '');
   const setClient = (id) => { rate.placeholder = L.centsStr(L.clientRate(state, id)); };
   setClient(clientId);
-  const priceField = field('Prijs per beurt, excl. btw (€)', price);
+  const priceField = field('Prijs per werkbon, excl. btw (€)', price);
   const rateField = field('Uurtarief, excl. btw (€)', rate, 'Leeg = het tarief van de klant.');
   const sync = () => {
     priceField.hidden = billing.value !== 'fixed';
@@ -756,9 +755,9 @@ function jobDialog({ date, clientId, visit, quote }) {
   const billing = billingFields(visit || {}, client.value);
   const people = staffPicker(visit ? visit.staff : filteredStaff());
   client.addEventListener('change', () => billing.setClient(client.value));
-  const title = visit ? 'Klus bewerken' : 'Eenmalige klus';
+  const title = visit ? 'Planning wijzigen' : 'Werkbon inplannen';
   dialog(title, h('div', { class: 'stack' },
-    recurring ? h('div', { class: 'note' }, 'Deze beurt komt uit terugkerend onderhoud. Je wijzigt alleen deze beurt. De reeks pas je aan op de klantfiche.') : null,
+    recurring ? h('div', { class: 'note' }, 'Deze werkbon komt uit terugkerend onderhoud. Je wijzigt alleen deze werkbon. De reeks pas je aan op de klantfiche.') : null,
     quote ? muted(`Voor offerte ${quote.number}. De prijs staat in de offerte.`) : null,
     field('Klant', client), field('Omschrijving', desc), field('Datum', when), field('Geschatte uren', hours), people?.node, inQuote ? null : billing.nodes), [
     {
@@ -779,7 +778,7 @@ function jobDialog({ date, clientId, visit, quote }) {
         const added = L.makeVisit({ ...data, touched: true, ...(quote ? { quoteId: quote.id } : {}) });
         added.checklist = [{ text: added.desc, done: false }];
         update(() => state.visits.push(added));
-        toast(`Klus ingepland op ${L.fmtDayYear(added.date)}.`);
+        toast(`Werkbon ingepland op ${L.fmtDayYear(added.date)}.`);
         if (quote) render();
       },
     },
@@ -787,7 +786,20 @@ function jobDialog({ date, clientId, visit, quote }) {
   ]);
 }
 
-/* ---------- uren noteren ---------- */
+/* ---------- nieuwe werkbon ---------- */
+
+/** One button for a new werkbon: still to be planned, or work already done. A future day can only be planned. */
+function newWorkorder({ date, clientId, quote } = {}) {
+  const plan = () => jobDialog({ date: date || today, clientId, quote });
+  if (date > today) { plan(); return; }
+  dialog('Nieuwe werkbon', h('p', null, 'Moet het werk nog gebeuren, of is het al gedaan?'), [
+    { label: 'Nog inplannen', cls: 'btn primary', run: () => { plan(); } },
+    { label: 'Al uitgevoerd', cls: 'btn primary', run: () => { hoursDialog({ date: date || today, clientId, quoteId: quote?.id }); } },
+    { label: 'Annuleren' },
+  ]);
+}
+
+/* ---------- uitgevoerd werk ---------- */
 
 /** Work done, entered in one go: client, hours, material. It lands with the werkbonnen to invoice. */
 function hoursDialog({ date = today, clientId, quoteId } = {}) {
@@ -823,12 +835,12 @@ function hoursDialog({ date = today, clientId, quoteId } = {}) {
     const open = liveVisits().filter((v) => v.clientId === client.value && v.date === when.value && v.status === 'open');
     planned.hidden = !open.length;
     planned.replaceChildren(
-      h('span', null, 'Voor deze klant staat die dag al een klus gepland. Vul die werkbon in, anders staat het werk er twee keer.'),
+      h('span', null, 'Voor deze klant staat die dag al een werkbon gepland. Vul die in, anders staat het werk er twee keer.'),
       ...open.map((v) => btn(`Werkbon "${v.desc}" openen`, () => { closeDialogs(); go(`bon/${v.id}`); })));
   };
   for (const el of [client, when]) el.addEventListener('change', showPlanned);
   showPlanned();
-  dialog('Uren noteren', h('div', { class: 'stack' },
+  dialog('Uitgevoerde werkbon', h('div', { class: 'stack' },
     field('Klant', client), quoteField, field('Datum', when), planned, field('Gewerkte uren', hours),
     people ? [people.node, muted('De uren hierboven komen zo op de factuur, ook met meer personen.')] : null, field('Omschrijving', desc),
     catalogue.length ? h('h3', null, 'Materiaal (aantal)') : null,
@@ -952,7 +964,7 @@ function viewClients() {
 
 function freqText(task) {
   const freq = L.FREQS.find((f) => f[0] === task.freq)?.[1] || '';
-  const price = task.billing === 'hourly' ? `${L.euro(L.visitPrice(state, task))} per uur` : `${L.euro(task.priceCents)} per beurt`;
+  const price = task.billing === 'hourly' ? `${L.euro(L.visitPrice(state, task))} per uur` : `${L.euro(task.priceCents)} per werkbon`;
   return `${freq.toLowerCase()} · ${L.decStr(task.hours)} u · ${price}`;
 }
 
@@ -985,7 +997,7 @@ function taskDialog(clientId, task) {
     const from = L.isDate(start.value) && start.value > today ? start.value : today;
     const all = L.taskSlots({ start: start.value, end: end.value, freq: freq.value, months: activeMonths() }, from, L.addDays(from, 800));
     const next = all.slice(0, 4).map(L.fmtDayYear).join(', ');
-    if (!all.length) preview.textContent = 'Geen beurten: kijk de datums en maanden na.';
+    if (!all.length) preview.textContent = 'Geen werkbonnen: kijk de datums en maanden na.';
     else if (!L.isDate(end.value)) preview.textContent = `Volgende: ${next}, … en zo verder, zonder einde.`;
     else preview.textContent = `Volgende: ${next}${all.length > 4 ? ', …' : ''} (tot en met ${L.fmtDayYear(end.value)}).`;
   };
@@ -1009,8 +1021,8 @@ function taskDialog(clientId, task) {
   dialog(task ? 'Onderhoud bewerken' : 'Nieuw terugkerend onderhoud', h('div', { class: 'stack' },
     field('Omschrijving', desc), field('Hoe vaak?', freq), field(startLabel, start),
     field('Einddatum (optioneel)', end, 'Leeg laten: het onderhoud loopt door.'), skippedNote, season, preview,
-    field('Geschatte uren per beurt', hours), people?.node, billing.nodes,
-    task ? muted('Wijzigingen gelden voor toekomstige beurten die je nog niet verplaatst, ingevuld of verwijderd hebt.') : null), [
+    field('Geschatte uren per werkbon', hours), people?.node, billing.nodes,
+    task ? muted('Wijzigingen gelden voor toekomstige werkbonnen die je nog niet verplaatst, ingevuld of verwijderd hebt.') : null), [
     {
       label: 'Bewaren', cls: 'btn primary', run() {
         if (!desc.value.trim()) throw new Error('Vul een omschrijving in.');
@@ -1042,7 +1054,7 @@ function taskDialog(clientId, task) {
 function deleteClient(client) {
   const invoiced = state.invoices.some((i) => i.client.id === client.id);
   const message = invoiced
-    ? `${client.name} heeft facturen en wordt daarom gearchiveerd. Geplande beurten verdwijnen, facturen en werkbonnen blijven.`
+    ? `${client.name} heeft facturen en wordt daarom gearchiveerd. Geplande werkbonnen verdwijnen, facturen en werkbonnen blijven.`
     : `${client.name} wordt verwijderd, samen met alle afspraken, werkbonnen, offertes en foto's. Dit kan niet ongedaan gemaakt worden.`;
   confirmDialog(invoiced ? 'Klant archiveren?' : 'Klant verwijderen?', message, invoiced ? 'Archiveren' : 'Verwijderen', async () => {
     const mine = state.visits.filter((v) => v.clientId === client.id);
@@ -1109,8 +1121,7 @@ function viewClient(id) {
                 if (state.timer && !visitById(state.timer.visitId)) state.timer = null;
               }), true), 'btn danger')))),
           btn('+ Onderhoud toevoegen', () => taskDialog(id, null), 'btn primary'),
-          btn('+ Eenmalige klus', () => jobDialog({ date: today, clientId: id })),
-          btn('+ Uren noteren', () => hoursDialog({ clientId: id })),
+          btn('+ Werkbon', () => newWorkorder({ clientId: id })),
           btn('+ Offerte', () => quoteDialog(id)),
         ],
       state.quotes.some((q) => q.clientId === id) ? [h('h2', null, 'Offertes'), state.quotes.filter((q) => q.clientId === id).reverse().map(quoteCard)] : null,
@@ -1133,7 +1144,7 @@ function staffDialog(person) {
     color = value;
     swatches.forEach((b, i) => b.setAttribute('aria-pressed', String(L.STAFF_COLORS[i][0] === color)));
   }, 'status-chip person', { 'aria-pressed': String(value === color) }));
-  const takeOff = 'Deze persoon verdwijnt uit het terugkerend onderhoud en de geplande klussen. Op afgewerkte werkbonnen blijft de naam staan.';
+  const takeOff = 'Deze persoon verdwijnt uit het terugkerend onderhoud en de geplande werkbonnen. Op afgewerkte werkbonnen blijft de naam staan.';
   let open;
   const extra = !person ? null : h('div', { class: 'row' },
     person.active
@@ -1178,7 +1189,7 @@ function viewStaff() {
     kicker: `${active.length} actief`,
     nodes: [
       btn('+ Nieuwe medewerker', () => staffDialog(null), 'btn primary'),
-      people.length ? null : muted('Werk je met anderen? Voeg ze hier toe en duid bij een klus aan wie ze doet. Werk je alleen, dan mag deze lijst leeg blijven.'),
+      people.length ? null : muted('Werk je met anderen? Voeg ze hier toe en duid bij een werkbon aan wie ze doet. Werk je alleen, dan mag deze lijst leeg blijven.'),
       h('div', { class: 'cards' }, active.map(personCard)),
       inactive.length ? [h('h2', null, 'Inactief'), h('div', { class: 'cards' }, inactive.map(personCard))] : null,
     ],
@@ -1498,7 +1509,7 @@ function finishVisit(v, workDate) {
   // Already under the invoice of its offerte.
   if (!L.isBillable(state, v)) { toast('Klaar. Dit werk staat al op een factuur.'); return; }
   const quote = L.coveringQuote(state, v);
-  dialog('Werk is klaar', h('p', null, `${clientName(v.clientId)} – ${v.desc}`), [
+  dialog('Werkbon is klaar', h('p', null, `${clientName(v.clientId)} – ${v.desc}`), [
     quote
       ? { label: 'Factuur van offerte maken', cls: 'btn primary', run: () => { invoiceQuote(quote); return false; } }
       : { label: 'Factuur maken', cls: 'btn primary', run: () => { startDraft(v.clientId, [v.id]); } },
@@ -1648,7 +1659,7 @@ function viewWorkOrder(id) {
   const covering = L.coveringQuote(state, v);
   const summary = covering ? card(
     h('p', null, `Zit in de prijs van offerte ${covering.number}. Wat hier staat, wordt niet apart aangerekend.`)) : card(
-    muted(v.billing === 'hourly' ? `Uurtarief ${L.euro(L.visitPrice(state, v))}` : `Vaste prijs ${L.euro(L.visitPrice(state, v))} per beurt`),
+    muted(v.billing === 'hourly' ? `Uurtarief ${L.euro(L.visitPrice(state, v))}` : `Vaste prijs ${L.euro(L.visitPrice(state, v))} per werkbon`),
     h('div', { class: 'between' }, h('span', null, 'Excl. btw'), h('span', null, L.euro(sum.subtotalCents))),
     h('div', { class: 'between' }, h('span', null, `Btw ${sum.rate}%`), h('span', null, L.euro(sum.vatCents))),
     h('div', { class: 'between total' }, h('span', null, 'Totaal'), h('span', null, L.euro(sum.totalCents))));
@@ -1660,13 +1671,13 @@ function viewWorkOrder(id) {
   const released = !invoices.length && state.invoices.find((i) => i.id === v.invoiceId);
   return {
     title: clientName(v.clientId),
-    kicker: `Werkbon · ${v.desc} · ${L.fmtDayYear(v.date)}`,
+    kicker: `Werkbon · ${locked ? 'uitgevoerd' : 'gepland'} · ${v.desc} · ${L.fmtDayYear(v.date)}`,
     nodes: [
       backLink(bonFrom, bonFrom === 'planning' ? 'Planning' : 'Werkbonnen'),
       chain([
-        quote ? [`offerte/${quote.id}`, `Offerte ${quote.number}`] : null,
+        quote ? [`offerte/${quote.id}`, `Offerte ${quote.number}`] : [null, 'Zonder offerte', 'none'],
         [null, 'Deze werkbon'],
-        ...invoices.map((i) => [`factuur/${i.id}`, `Factuur ${i.number}`]),
+        ...(invoices.length ? invoices.map((i) => [`factuur/${i.id}`, `Factuur ${i.number}`]) : [[null, 'Nog geen factuur', 'none']]),
       ]),
       invoices.length || covering ? null : L.billableQuotes(state, v.clientId).map((q) => h('div', { class: 'note' },
         h('span', null, `Deze klant gaf akkoord op offerte ${q.number}${q.title ? ` (${q.title})` : ''}. Hoort dit werk daarbij, koppel de werkbon dan, zodat het niet dubbel aangerekend wordt.`),
@@ -1676,7 +1687,7 @@ function viewWorkOrder(id) {
       client ? h('div', { class: 'row' },
         h('a', { class: 'btn', href: `#klant/${client.id}` }, 'Klantfiche'),
         client.phone ? h('a', { class: 'btn', href: telHref(client.phone) }, 'Bellen') : null) : null,
-      locked ? null : btn('Klus bewerken', () => jobDialog({ visit: v })),
+      locked ? null : btn('Planning wijzigen', () => jobDialog({ visit: v })),
       time, crew, checks, materials,
       ], [
       card(h('h2', null, "Foto's"), photoBlock('before', 'Voor'), photoBlock('after', 'Na')),
@@ -1688,8 +1699,8 @@ function viewWorkOrder(id) {
         btn('Werkbon als pdf', () => go(`bonblad/${v.id}`)),
       ] : v.signature ? h('div', { class: 'note warn' }, `${v.signature.name} tekende deze werkbon op ${L.fmtDate(v.signature.date)}. Wijzig je iets aan het werk, dan telt die handtekening niet meer.`) : null,
       !locked ? [
-        btn('Werk is klaar', () => finishVisit(v, workDate.value), 'btn primary big-action'),
-        btn('Deze beurt verwijderen', () => removeVisit(v, () => go(bonFrom)), 'btn danger'),
+        btn('Werkbon is klaar', () => finishVisit(v, workDate.value), 'btn primary big-action'),
+        btn('Werkbon verwijderen', () => removeVisit(v, () => go(bonFrom)), 'btn danger'),
       ] : [
         covering ? btn('Factuur van offerte maken', () => invoiceQuote(covering), 'btn primary big-action') : [
           open.length ? btn(invoices.length ? 'Factuur maken voor de rest' : 'Factuur maken', () => startDraft(v.clientId, [v.id]), 'btn primary big-action') : null,
@@ -1751,9 +1762,9 @@ function flow(current) {
 function chain(steps) {
   const found = steps.filter(Boolean);
   if (found.length < 2) return null;
-  return h('p', { class: 'chain no-print' }, found.map(([route, label], i) => [
+  return h('p', { class: 'chain no-print' }, found.map(([route, label, kind], i) => [
     i ? h('span', { 'aria-hidden': 'true' }, '→') : null,
-    route ? h('a', { href: `#${route}` }, label) : h('strong', null, label),
+    route ? h('a', { href: `#${route}` }, label) : h(kind === 'none' ? 'span' : 'strong', { class: kind === 'none' ? 'muted' : null }, label),
   ]));
 }
 
@@ -1781,6 +1792,18 @@ function clientFilter() {
     { class: 'client-filter', 'aria-label': 'Filter op klant', onchange: (e) => { followClient = e.target.value; render(); } });
 }
 
+/** One status as a column of the board. */
+function statusColumn(view, g) {
+  const id = `${view}/${g.key}`;
+  const cut = g.done && !showAll.has(id);
+  return h('section', { class: `column${g.done ? ' done' : ''}`, 'aria-label': g.title },
+    h('h2', null, `${g.title} (${g.rows.length})`),
+    g.rows.length ? h('div', { class: 'docs' }, (cut ? g.rows.slice(0, DONE_SHOWN) : g.rows).map(docRow)) : muted('Niets.'),
+    g.done && g.rows.length > DONE_SHOWN
+      ? btn(cut ? 'Toon alle' : 'Toon minder', () => { if (cut) showAll.add(id); else showAll.delete(id); render(); }, 'btn link')
+      : null);
+}
+
 /**
  * One step of Opvolging, sorted by status: what still needs work on top, finished at the bottom.
  * groups: [{ key, title, rows, done }]; rows are docRow objects with a clientId.
@@ -1803,14 +1826,20 @@ function followUp({ view, create, groups, empty, extra = [] }) {
         ? btn(cut ? 'Toon alle' : 'Toon minder', () => { if (cut) showAll.add(id); else showAll.delete(id); render(); }, 'btn link')
         : null);
   });
+  // On a wide screen a board with one column per status; on a phone the list with a status filter.
+  const body = wide.matches
+    ? [...extra, h('div', { class: 'board' }, mine.map((g) => statusColumn(view, g))), total ? null : muted(followClient ? 'Niets voor deze klant.' : empty)]
+    : [
+      h('div', { class: 'status-bar', role: 'group', 'aria-label': 'Filter op status' },
+        chip('all', 'Alle', total), mine.map((g) => chip(g.key, g.short || g.title, g.rows.length))),
+      ...extra,
+      h('div', { class: 'stack groups' }, list.length ? list : muted(followClient ? 'Niets voor deze klant.' : empty)),
+    ];
   return [
     flow(view),
     draftNote(),
     h('div', { class: 'toolbar' }, create, filter),
-    h('div', { class: 'status-bar', role: 'group', 'aria-label': 'Filter op status' },
-      chip('all', 'Alle', total), mine.map((g) => chip(g.key, g.short || g.title, g.rows.length))),
-    ...extra,
-    h('div', { class: 'stack groups' }, list.length ? list : muted(followClient ? 'Niets voor deze klant.' : empty)),
+    ...body,
     demo || state.quotes.length || state.invoices.length ? null : btn('Voorbeeld met elke status bekijken', startDemo, 'btn link'),
   ];
 }
@@ -1884,17 +1913,19 @@ function viewWorkOrders() {
   // Work for an offerte shows as soon as it is planned, so the link is visible.
   const todo = liveVisits().filter((v) => v.status === 'open' && (v.date <= today || state.timer?.visitId === v.id || v.quoteId))
     .sort((a, b) => a.date.localeCompare(b.date) || byName(a, b));
+  const billable = L.billableVisits(state);
   const closed = liveVisits().filter((v) => v.status === 'done' && !L.isBillable(state, v))
     .sort((a, b) => b.date.localeCompare(a.date));
   return {
     title: 'Opvolging',
     nodes: followUp({
       view: 'werkbonnen',
-      create: btn('+ Uren noteren', () => hoursDialog({ clientId: followClient || undefined }), 'btn primary'),
-      empty: 'Nog geen werkbonnen. Latere klussen staan bij Planning.',
+      create: btn('+ Werkbon', () => newWorkorder({ clientId: followClient || undefined }), 'btn primary'),
+      empty: 'Nog geen werkbonnen. Latere werkbonnen staan bij Planning.',
       groups: [
-        // Finished work that still has to be invoiced comes first.
-        { key: 'open', title: 'Open', rows: [...L.billableVisits(state), ...todo].map(visitRow) },
+        { key: 'open', title: 'Nog niet volledig uitgevoerd', short: 'Uit te voeren', rows: todo.map(visitRow) },
+        { key: 'done', title: 'Uitgevoerd', rows: billable.filter((v) => !partlyBilled(v)).map(visitRow) },
+        { key: 'partial', title: 'Deels gefactureerd', rows: billable.filter(partlyBilled).map(visitRow) },
         { key: 'closed', title: 'Afgesloten', rows: closed.map(visitRow), done: true },
       ],
     }),
@@ -2300,7 +2331,7 @@ function quoteRow(q) {
   const action = {
     draft: complete ? ['Markeer als doorgestuurd', () => setQuoteSent(q, true)] : null,
     sent: ['Klant is akkoord', () => update(() => Object.assign(q, { status: 'accepted', decided: today }))],
-    accepted: ['Werk inplannen', () => jobDialog({ date: today, clientId: q.clientId, quote: q })],
+    accepted: ['Werkbon inplannen', () => jobDialog({ date: today, clientId: q.clientId, quote: q })],
     workorder: ['Factuur maken', () => invoiceQuote(q)],
   }[step];
   return {
@@ -2384,7 +2415,7 @@ function invoiceQuote(quote) {
   const mine = (v) => v.quoteId === quote.id;
   const visits = L.billableVisits(state).filter((v) => v.clientId === quote.clientId && (mine(v) || !L.coveringQuote(state, v)));
   const planned = L.visitsOfQuote(state, quote).filter((v) => v.status === 'open').length;
-  const note = planned ? `${planned === 1 ? '1 gekoppelde klus is' : `${planned} gekoppelde klussen zijn`} nog niet uitgevoerd. Ze ${planned === 1 ? 'valt' : 'vallen'} onder deze factuur en ${planned === 1 ? 'wordt' : 'worden'} niet apart aangerekend.` : null;
+  const note = planned ? `${planned === 1 ? '1 gekoppelde werkbon is' : `${planned} gekoppelde werkbonnen zijn`} nog niet uitgevoerd. Ze ${planned === 1 ? 'valt' : 'vallen'} onder deze factuur en ${planned === 1 ? 'wordt' : 'worden'} niet apart aangerekend.` : null;
   if (!visits.length && !note) { startDraft(quote.clientId, [], quote.id); return; }
   const boxes = visits.map((v) => [v, h('input', { type: 'checkbox', checked: mine(v) })]);
   dialog('Factuur maken van offerte', h('div', { class: 'stack' },
@@ -2470,11 +2501,10 @@ function viewQuote(id) {
         ] : null,
         key === 'accepted' ? [
           muted(`Akkoord op ${L.fmtDate(quote.decided)}. ${visits.length ? 'Is het werk klaar, maak dan de factuur.' : 'Nog geen werkbon: plan het werk in of noteer je uren.'}`),
-          visits.length ? null : btn('Werk inplannen', () => jobDialog({ date: today, clientId: quote.clientId, quote }), 'btn primary big-action'),
+          visits.length ? null : btn('+ Werkbon', () => newWorkorder({ clientId: quote.clientId, quote }), 'btn primary big-action'),
           btn('Factuur maken', () => invoiceQuote(quote), allDone ? 'btn primary big-action' : 'btn'),
           h('div', { class: 'row' },
-            visits.length ? btn('Nog een dag inplannen', () => jobDialog({ date: today, clientId: quote.clientId, quote })) : null,
-            btn('Uren noteren', () => hoursDialog({ clientId: quote.clientId, quoteId: quote.id })),
+            visits.length ? btn('+ Werkbon', () => newWorkorder({ clientId: quote.clientId, quote })) : null,
             candidates.length ? btn('Werkbon koppelen', () => linkDialog(quote, candidates)) : null),
           btn('Toch nog niet goedgekeurd', () => set('open'), 'btn link'),
         ] : null,
@@ -2554,7 +2584,7 @@ function viewMaterials() {
         card(h('h2', null, 'Met prijs'),
           priced.length ? priced.map(row) : muted('Nog niets. Tik op een materiaal en vul je prijs in.')),
         unpriced.length ? card(h('h2', null, 'Nog zonder prijs'),
-          muted('Zodra je een prijs invult, kan je het kiezen bij uren noteren en op werkbonnen.'),
+          muted('Zodra je een prijs invult, kan je het kiezen op een werkbon.'),
           unpriced.map(row)) : null),
     ],
   };
@@ -2715,7 +2745,7 @@ async function start() {
   });
   // These screens are built differently for phone and desktop width.
   wide.addEventListener('change', () => {
-    if (/^view-(planning|klanten)$/.test($main.className)) render();
+    if (/^view-(planning|klanten|offertes|werkbonnen|facturen)$/.test($main.className)) render();
   });
   setInterval(() => {
     const el = document.getElementById('timer');
