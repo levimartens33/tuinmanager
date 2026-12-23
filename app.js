@@ -16,6 +16,9 @@ let selectedVisit = null;
 let clientSearch = '';
 let showArchived = false;
 let billSelection = new Set();
+let showAllBilled = false;
+// The screen a werkbon was opened from.
+let bonFrom = 'werkbonnen';
 let lastRoute = '';
 let invoiceStatusFilter = 'all';
 let invoiceQuery = '';
@@ -210,10 +213,11 @@ function render() {
   }
   const route = `${view}/${id || ''}`;
   const views = {
-    planning: viewPlanning, klanten: viewClients, klant: viewClient, bon: viewWorkOrder,
+    planning: viewPlanning, klanten: viewClients, klant: viewClient, werkbonnen: viewWorkOrders, bon: viewWorkOrder,
     materiaal: viewMaterials, offertes: viewQuotes, offerte: viewQuote, offertebewerk: viewQuoteEdit, facturen: viewInvoices, concept: viewDraft, factuur: viewInvoice, instellingen: viewSettings,
   };
   const scroll = route === lastRoute ? $main.scrollTop : 0;
+  if (view === 'bon' && !lastRoute.startsWith('bon/')) bonFrom = lastRoute.startsWith('planning/') ? 'planning' : 'werkbonnen';
   const page = (views[view] || viewPlanning)(id);
   $title.textContent = page.title;
   $kicker.textContent = page.kicker || '';
@@ -222,7 +226,7 @@ function render() {
   renderBrand();
   $main.scrollTop = scroll;
   lastRoute = route;
-  const tab = { klant: 'klanten', bon: 'planning', concept: 'facturen', factuur: 'facturen', offerte: 'offertes', offertebewerk: 'offertes' }[view] || (views[view] ? view : 'planning');
+  const tab = { klant: 'klanten', bon: bonFrom, concept: 'facturen', factuur: 'facturen', offerte: 'offertes', offertebewerk: 'offertes' }[view] || (views[view] ? view : 'planning');
   for (const a of document.querySelectorAll('[data-tab]')) {
     if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -371,7 +375,7 @@ function billingPanels() {
   return [
     panel(`Nog te factureren (${billable.length})`,
       billable.length ? billable.map((v) => line(`bon/${v.id}`, clientName(v.clientId), `${L.fmtDay(v.date)} · ${v.desc}`)) : muted('Geen afgesloten werkbonnen zonder factuur.'),
-      billable.length ? h('a', { class: 'btn', href: '#facturen' }, 'Naar facturen') : null),
+      billable.length ? h('a', { class: 'btn', href: '#werkbonnen' }, 'Naar werkbonnen') : null),
     panel(`Onbetaalde facturen (${unpaid.list.length})`,
       h('p', { class: 'amount' }, L.euro(unpaid.totalCents)),
       unpaid.overdue ? h('p', { class: 'load full' }, `${unpaid.overdue} vervallen`) : null,
@@ -725,7 +729,7 @@ function hoursDialog({ date = today, clientId } = {}) {
           clientId: client.value, date: when.value, hours: worked, desc: desc.value.trim() || 'Tuinwerk', materials,
         });
         update(() => state.visits.push(added));
-        toast(`${L.decStr(worked)} u genoteerd bij ${clientName(added.clientId)}. Staat bij "te factureren".`);
+        toast(`${L.decStr(worked)} u genoteerd bij ${clientName(added.clientId)}. Staat bij Werkbonnen, nog te factureren.`);
       },
     },
     { label: 'Annuleren' },
@@ -1208,20 +1212,26 @@ function viewWorkOrder(id) {
   const remarks = textarea(v.remarks, { disabled: locked, oninput: (e) => { v.remarks = e.target.value; touch(); } });
   const workDate = input(v.workDate || today, { type: 'date', onchange: (e) => { v.workDate = e.target.value; touch(); } });
 
-  const lines = L.linesFromVisits(state, [v]).map((l) => ({ qty: L.parseDecimal(l.qty), priceCents: L.parseCents(l.price) }));
-  const sum = L.totals(lines, state.settings.vatMode);
+  const sum = L.totals(L.visitParts(state, v), state.settings.vatMode);
+  const invoices = L.visitInvoices(state, v);
+  const open = locked ? L.openParts(state, v) : [];
   const summary = card(
     muted(v.billing === 'hourly' ? `Uurtarief ${L.euro(L.visitPrice(state, v))}` : `Vaste prijs ${L.euro(L.visitPrice(state, v))} per beurt`),
     h('div', { class: 'between' }, h('span', null, 'Excl. btw'), h('span', null, L.euro(sum.subtotalCents))),
     h('div', { class: 'between' }, h('span', null, `Btw ${sum.rate}%`), h('span', null, L.euro(sum.vatCents))),
     h('div', { class: 'between total' }, h('span', null, 'Totaal'), h('span', null, L.euro(sum.totalCents))));
-
-  const billed = !L.isBillable(state, v) && v.invoiceId;
+  const rest = invoices.length && open.length ? card(
+    h('h2', null, 'Nog te factureren'),
+    open.map((p) => h('div', { class: 'between' }, h('span', null, `${L.decStr(p.qty)} ${p.unit} · ${p.desc}`), h('span', null, L.euro(L.lineAmount(p.qty, p.priceCents))))),
+    h('div', { class: 'between total' }, h('span', null, 'Excl. btw'), h('span', null, L.euro(L.partsAmount(open))))) : null;
+  const invoiceLinks = invoices.map((i) => h('a', { class: 'btn', href: `#factuur/${i.id}` }, `Factuur ${i.number} bekijken`));
+  // A released proef invoice can still be looked up.
+  const released = !invoices.length && state.invoices.find((i) => i.id === v.invoiceId);
   return {
     title: clientName(v.clientId),
     kicker: `Werkbon · ${v.desc} · ${L.fmtDayYear(v.date)}`,
     nodes: [
-      backLink('planning', 'Planning'),
+      backLink(bonFrom, bonFrom === 'planning' ? 'Planning' : 'Werkbonnen'),
       muted('Werkbon: wat je echt gedaan hebt. Een prijs vooraf voorstellen doe je met een offerte.'),
       v.invoiceId ? null : L.billableQuotes(state, v.clientId).map((q) => h('div', { class: 'note' },
         h('span', null, `Goedgekeurde offerte ${q.number}${q.title ? ` (${q.title})` : ''}. Hoort dit werk daarbij, vink deze werkbon dan aan wanneer je de offerte factureert.`),
@@ -1237,13 +1247,15 @@ function viewWorkOrder(id) {
       card(h('h2', null, "Foto's"), photoBlock('before', 'Voor'), photoBlock('after', 'Na')),
       card(field('Opmerkingen', remarks), locked ? null : field('Uitgevoerd op', workDate, `Gepland op ${L.fmtDayYear(v.date)}.`)),
       summary,
+      rest,
       !locked ? [
         btn('Werkbon afsluiten', () => finishVisit(v, workDate.value), 'btn primary big-action'),
-        btn('Deze beurt verwijderen', () => removeVisit(v, () => go('planning')), 'btn danger'),
-      ] : billed ? h('a', { class: 'btn primary', href: `#factuur/${v.invoiceId}` }, 'Bekijk de factuur') : [
-        btn('Factuur maken', () => startDraft(v.clientId, [v.id]), 'btn primary big-action'),
-        btn('Werkbon heropenen', () => update(() => { v.status = 'open'; v.invoiceId = null; })),
-        v.invoiceId ? h('a', { class: 'btn', href: `#factuur/${v.invoiceId}` }, 'Bekijk de factuur') : null,
+        btn('Deze beurt verwijderen', () => removeVisit(v, () => go(bonFrom)), 'btn danger'),
+      ] : [
+        open.length ? btn(invoices.length ? 'Factuur maken voor de rest' : 'Factuur maken', () => startDraft(v.clientId, [v.id]), 'btn primary big-action') : null,
+        // Once something is invoiced the werkbon stays as it is.
+        invoices.length ? invoiceLinks : btn('Werkbon heropenen', () => update(() => { v.status = 'open'; v.invoiceId = null; })),
+        released ? h('a', { class: 'btn', href: `#factuur/${released.id}` }, 'Bekijk de factuur') : null,
       ],
       ]),
     ],
@@ -1283,35 +1295,76 @@ function manualInvoice() {
   ]);
 }
 
-function viewInvoices() {
-  const billable = L.billableVisits(state);
+const BILLED_SHOWN = 10;
+
+const partlyBilled = (v) => L.visitInvoices(state, v).length > 0;
+
+function toInvoiceCards(billable) {
   const groups = new Map();
   for (const v of billable) groups.set(v.clientId, [...(groups.get(v.clientId) || []), v]);
+  return h('div', { class: 'cards' }, [...groups].map(([clientId, visits]) => card(
+    h('strong', null, clientName(clientId)),
+    visits.map((v) => {
+      const box = h('input', {
+        type: 'checkbox', checked: billSelection.has(v.id),
+        onchange: () => { if (box.checked) billSelection.add(v.id); else billSelection.delete(v.id); },
+      });
+      return h('div', { class: 'item' },
+        h('label', { class: 'check grow' }, box, h('span', null, `${L.fmtDay(v.date)} · ${v.desc}`,
+          h('span', { class: 'muted block' }, `${partlyBilled(v) ? 'Rest: ' : ''}${L.euro(L.partsAmount(L.openParts(state, v)))} excl. btw`))),
+        h('a', { class: 'btn link', href: `#bon/${v.id}`, 'aria-label': `Werkbon van ${L.fmtDay(v.date)} bekijken` }, 'Bekijk'));
+    }),
+    btn('Factuur maken', () => {
+      const ids = visits.filter((v) => billSelection.has(v.id)).map((v) => v.id);
+      startDraft(clientId, ids.length ? ids : visits.map((v) => v.id));
+    }, 'btn primary'),
+    visits.length > 1 ? muted('Niets aangevinkt = alle werkbonnen van deze klant.') : null)));
+}
+
+const draftNote = () => (state.draft ? h('a', { class: 'note', href: '#concept' }, `Concept voor ${clientName(state.draft.clientId)}: verder afwerken →`) : null);
+
+function viewWorkOrders() {
+  const todo = liveVisits().filter((v) => v.status === 'open' && (v.date <= today || state.timer?.visitId === v.id))
+    .sort((a, b) => a.date.localeCompare(b.date) || byName(a, b));
+  const billable = L.billableVisits(state);
+  const billed = liveVisits().filter((v) => v.status === 'done' && !L.isBillable(state, v))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  return {
+    title: 'Werkbonnen',
+    kicker: 'Wat je echt gedaan hebt',
+    nodes: [
+      draftNote(),
+      btn('+ Uren noteren', () => hoursDialog(), 'btn primary'),
+      h('h2', null, `Nog af te werken (${todo.length})`),
+      todo.length ? h('div', { class: 'cards' }, todo.map(visitCard)) : muted('Niets open tot en met vandaag. Latere klussen staan bij Planning.'),
+      h('h2', null, `Nog te factureren (${billable.length})`),
+      billable.length ? toInvoiceCards(billable) : muted('Geen afgesloten werkbonnen die nog gefactureerd moeten worden.'),
+      billed.length ? [
+        h('h2', null, `Gefactureerd (${billed.length})`),
+        h('div', { class: 'cards' }, (showAllBilled ? billed : billed.slice(0, BILLED_SHOWN)).map((v) => h('a', { class: 'card', href: `#bon/${v.id}` },
+          h('strong', null, clientName(v.clientId)),
+          h('span', { class: 'muted' }, `${L.fmtDayYear(v.date)} · ${v.desc}`)))),
+        billed.length > BILLED_SHOWN
+          ? btn(showAllBilled ? 'Toon minder' : 'Toon alle', () => { showAllBilled = !showAllBilled; render(); }, 'btn link')
+          : null,
+      ] : null,
+    ],
+  };
+}
+
+function viewInvoices() {
+  const billable = L.billableVisits(state);
   const invoices = [...state.invoices].reverse();
   const open = invoices.filter((i) => !i.paid && !i.proef).reduce((t, i) => t + i.totalCents, 0);
   return {
     title: 'Facturen',
     kicker: state.settings.proef ? 'Proefmodus: nog geen geldige facturen' : `Openstaand ${L.euro(open)}`,
     nodes: [
-      state.draft ? h('a', { class: 'note', href: '#concept' }, `Concept voor ${clientName(state.draft.clientId)}: verder afwerken →`) : null,
+      draftNote(),
       L.billableQuotes(state).length ? [h('h2', null, 'Goedgekeurde offertes'), L.billableQuotes(state).map(quoteCard)] : null,
-      h('h2', null, 'Te factureren werkbonnen'),
-      groups.size ? h('div', { class: 'cards' }, [...groups].map(([clientId, visits]) => card(
-        h('strong', null, clientName(clientId)),
-        visits.map((v) => {
-          const box = h('input', {
-            type: 'checkbox', checked: billSelection.has(v.id),
-            onchange: () => { if (box.checked) billSelection.add(v.id); else billSelection.delete(v.id); },
-          });
-          return h('div', { class: 'item' },
-            h('label', { class: 'check grow' }, box, h('span', null, `${L.fmtDay(v.date)} · ${v.desc}`)),
-            h('a', { class: 'btn link', href: `#bon/${v.id}`, 'aria-label': `Werkbon van ${L.fmtDay(v.date)} bekijken` }, 'Bekijk'));
-        }),
-        btn('Factuur maken', () => {
-          const ids = visits.filter((v) => billSelection.has(v.id)).map((v) => v.id);
-          startDraft(clientId, ids.length ? ids : visits.map((v) => v.id));
-        }, 'btn primary'),
-        visits.length > 1 ? muted('Niets aangevinkt = alle werkbonnen van deze klant.') : null))) : muted('Geen afgesloten werkbonnen zonder factuur.'),
+      billable.length
+        ? h('a', { class: 'btn', href: '#werkbonnen' }, `${billable.length === 1 ? '1 werkbon' : `${billable.length} werkbonnen`} nog te factureren →`)
+        : null,
       btn('+ Losse factuur', manualInvoice),
       h('h2', null, 'Facturen'),
       wide.matches ? invoiceTable() : invoices.length ? invoices.map((i) => h('a', { class: 'card', href: `#factuur/${i.id}` },
@@ -1328,7 +1381,7 @@ function peppolWarning(vat) {
 }
 
 /** Line cards with live amounts and totals. `list()` is looked up again on every keystroke. */
-function lineEditor(list, vatMode) {
+function lineEditor(list, vatMode, onInput) {
   const sums = h('div', { class: 'stack' });
   const amounts = [];
   const recalc = () => {
@@ -1346,7 +1399,7 @@ function lineEditor(list, vatMode) {
       h('div', { class: 'between' }, h('span', null, `Btw ${t.rate}%`), h('span', null, L.euro(t.vatCents))),
       h('div', { class: 'between total' }, h('span', null, 'Totaal'), h('span', null, L.euro(t.totalCents))));
   };
-  const bind = (i, key) => ({ oninput: (e) => { const l = list()[i]; if (l) l[key] = e.target.value; persist(); recalc(); } });
+  const bind = (i, key) => ({ oninput: (e) => { const l = list()[i]; if (l) l[key] = e.target.value; persist(); recalc(); onInput?.(); } });
   const cards = list().map((l, i) => {
     amounts[i] = h('strong', null);
     return card(
@@ -1355,7 +1408,7 @@ function lineEditor(list, vatMode) {
         field('Aantal', decimalInput(l.qty, bind(i, 'qty'))),
         field('Eenheid', input(l.unit, bind(i, 'unit'))),
         field('Prijs excl. (€)', decimalInput(l.price, bind(i, 'price')))),
-      h('div', { class: 'between' }, amounts[i], btn('Lijn verwijderen', () => update(() => list().splice(i, 1)), 'btn link')));
+      h('div', { class: 'between' }, amounts[i], btn(onInput && l.visitId ? 'Later factureren' : 'Lijn verwijderen', () => update(() => list().splice(i, 1)), 'btn link')));
   });
   recalc();
   return { cards, sums };
@@ -1399,7 +1452,20 @@ function viewDraft() {
   const draft = state.draft;
   if (!draft) return notFound('facturen');
   const client = clientById(draft.clientId);
-  const { cards: lines, sums } = lineEditor(() => draft.lines, draft.vatMode);
+  // What the chosen lines leave open, kept up to date while quantities are typed.
+  const restBox = h('div', { class: 'stack' });
+  const showRest = () => {
+    const rest = L.draftRest(state, draft);
+    restBox.replaceChildren(...(rest.length ? [card(
+      h('h2', null, 'Blijft nog te factureren'),
+      rest.map((r) => h('div', { class: 'item' },
+        h('span', { class: 'grow' }, `${L.decStr(r.qty)} ${r.unit} · ${r.desc}`, r.part === 'work' ? null : h('span', { class: 'muted' }, L.fmtDay(r.date))),
+        btn('Toch nu', () => update(() => L.addRest(state, draft, r)), 'btn link', { 'aria-label': `${r.desc} op deze factuur zetten` }))),
+      h('div', { class: 'between total' }, h('span', null, 'Excl. btw'), h('span', null, L.euro(L.partsAmount(rest)))))] : []));
+  };
+  const fromVisits = draft.parts && !draft.quoteId && draft.visitIds.length > 0;
+  const { cards: lines, sums } = lineEditor(() => draft.lines, draft.vatMode, fromVisits ? showRest : null);
+  showRest();
   const bind = (obj, key) => ({ oninput: (e) => { obj[key] = e.target.value; persist(); } });
   const quote = state.quotes.find((q) => q.id === draft.quoteId);
   const other = quote ? [] : L.billableQuotes(state, draft.clientId);
@@ -1439,6 +1505,7 @@ function viewDraft() {
       other.map((q) => h('div', { class: 'note warn' },
         h('span', null, `Deze klant heeft een goedgekeurde offerte (${q.number}${q.title ? `, ${q.title}` : ''}). Zit dit werk daarin, factureer dan de offerte en niet de werkbonnen, anders betaalt de klant dubbel.`),
         btn('Offerte bekijken', () => go(`offerte/${q.id}`)))),
+      fromVisits ? muted('Niet alles nu aanrekenen? Verlaag het aantal of tik op "Later factureren": de rest blijft bij nog te factureren. Iets gratis geven? Laat de lijn staan en zet de prijs op 0.') : null,
       columns([
       card(
         field('Factuurdatum', date),
@@ -1449,6 +1516,7 @@ function viewDraft() {
       lineButtons(() => draft.lines, draft.clientId),
       ], [
       card(sums),
+      restBox,
       btn('Factuur definitief maken', finalise, 'btn primary big-action'),
       btn('Concept verwijderen', () => confirmDialog('Concept verwijderen?', 'De werkbonnen blijven te factureren.', 'Verwijderen', () => {
         state.draft = null;
@@ -1620,7 +1688,7 @@ function viewQuotes() {
     nodes: [
       h('div', { class: 'note explain' },
         h('p', null, h('strong', null, 'Offerte'), ': vóór het werk. Wat je denkt te doen en wat het zal kosten. De klant zegt ja of nee.'),
-        h('p', null, h('strong', null, 'Werkbon'), ': tijdens of na het werk. Wat je echt deed: uren, materiaal, foto\'s. Die vind je bij Planning.'),
+        h('p', null, h('strong', null, 'Werkbon'), ': tijdens of na het werk. Wat je echt deed: uren, materiaal, foto\'s. Die vind je bij Werkbonnen.'),
         h('p', { class: 'muted' }, 'Offerte → klant akkoord → werk uitvoeren → factuur')),
       btn('+ Nieuwe offerte', () => quoteDialog(), 'btn primary'),
       group('Wacht op akkoord', ['open', 'expired']),

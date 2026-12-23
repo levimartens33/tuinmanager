@@ -394,35 +394,100 @@ export const pricedMaterials = (state) => state.settings.materials.filter((m) =>
 
 /* ---------- invoices ---------- */
 
-/** Done and not on a real invoice. Proef invoices release their werkbon once proefmodus is off. */
-export function isBillable(state, visit) {
-  if (visit.status !== 'done') return false;
-  if (!visit.invoiceId) return true;
-  const inv = state.invoices.find((i) => i.id === visit.invoiceId);
-  return !inv || (inv.proef && !state.settings.proef);
+const milli = (n) => Math.round(n * 1000) / 1000;
+const materialPart = (m) => `m:${m.name}|${m.unit}|${m.priceCents}`;
+
+/** What a werkbon can put on an invoice: the work itself and each material. */
+export function visitParts(state, v) {
+  const when = fmtDate(v.date);
+  const priceCents = visitPrice(state, v);
+  const work = v.billing === 'hourly'
+    ? { part: 'work', desc: `${v.desc} – werkuren (${when})`, qty: milli(v.minutes / 60), unit: 'uur', priceCents }
+    : { part: 'work', desc: `${v.desc} (${when})`, qty: 1, unit: 'beurt', priceCents };
+  const materials = new Map();
+  for (const m of v.materials) {
+    const part = materialPart(m);
+    const qty = milli((materials.get(part)?.qty || 0) + m.qty);
+    materials.set(part, { part, desc: m.name, qty, unit: m.unit, priceCents: m.priceCents });
+  }
+  return [work, ...materials.values()];
 }
+
+/** The invoices a werkbon is on. Proef invoices stop counting once proefmodus is off. */
+export const visitInvoices = (state, visit) => state.invoices.filter(
+  (i) => (i.id === visit.invoiceId || i.visitIds?.includes(visit.id)) && (!i.proef || state.settings.proef),
+);
+
+/** The parts, or what is left of them, that are not on an invoice yet. */
+export function openParts(state, visit) {
+  const parts = visitParts(state, visit);
+  const invoices = visitInvoices(state, visit);
+  if (!invoices.length) return parts;
+  const billed = new Map();
+  for (const invoice of invoices) {
+    const mine = (invoice.billed || []).filter((b) => b.visitId === visit.id);
+    // No quantities noted (an older invoice, or one for an offerte): it took the whole werkbon.
+    if (!mine.length) return [];
+    for (const b of mine) billed.set(b.part, milli((billed.get(b.part) || 0) + b.qty));
+  }
+  return parts.map((p) => ({ ...p, qty: milli(p.qty - (billed.get(p.part) || 0)) })).filter((p) => p.qty > 0);
+}
+
+/** Done, with something left to invoice. */
+export const isBillable = (state, visit) => visit.status === 'done' && openParts(state, visit).length > 0;
 
 export const billableVisits = (state) =>
   state.visits.filter((v) => isBillable(state, v)).sort((a, b) => a.date.localeCompare(b.date));
 
-export function linesFromVisits(state, visits) {
-  const lines = [];
-  for (const v of visits) {
-    const when = fmtDate(v.date);
-    const price = centsStr(visitPrice(state, v));
-    if (v.billing === 'hourly') {
-      lines.push({
-        desc: `${v.desc} – werkuren (${when})`, qty: decStr(v.minutes / 60), unit: 'uur',
-        price,
-      });
-    } else {
-      lines.push({ desc: `${v.desc} (${when})`, qty: '1', unit: 'beurt', price });
-    }
-    for (const m of v.materials) {
-      lines.push({ desc: m.name, qty: decStr(m.qty), unit: m.unit, price: centsStr(m.priceCents) });
-    }
+/** Amount excl. VAT of parts such as openParts returns. */
+export const partsAmount = (parts) => parts.reduce((t, p) => t + lineAmount(p.qty, p.priceCents), 0);
+
+// visitId and part tie a draft line to its werkbon; `of` is what was open when the line was made.
+const draftLine = (visitId, p) => ({
+  desc: p.desc, qty: decStr(p.qty), unit: p.unit, price: centsStr(p.priceCents), visitId, part: p.part, of: p.qty,
+});
+
+export const linesFromVisits = (state, visits) => visits.flatMap((v) => openParts(state, v).map((p) => draftLine(v.id, p)));
+
+// A line emptied completely is left out of the invoice.
+const isFilled = (l) => Boolean(l.desc.trim() || String(l.price).trim());
+
+/** Quantities of werkbon parts on the draft, keyed by werkbon and part. */
+function draftQuantities(draft) {
+  const out = new Map();
+  for (const l of draft.lines) {
+    const qty = parseDecimal(l.qty);
+    if (!l.visitId || !isFilled(l) || !(qty > 0)) continue;
+    const key = JSON.stringify([l.visitId, l.part]);
+    out.set(key, { visitId: l.visitId, part: l.part, qty: milli((out.get(key)?.qty || 0) + qty) });
   }
-  return lines;
+  return out;
+}
+
+/** What stays "nog te factureren" if the draft is made final as it is. A draft for an offerte covers all. */
+export function draftRest(state, draft) {
+  if (!draft.parts || draft.quoteId) return [];
+  const used = draftQuantities(draft);
+  return draft.visitIds.flatMap((id) => {
+    const visit = state.visits.find((v) => v.id === id);
+    if (!visit) return [];
+    return openParts(state, visit)
+      .map((p) => ({ ...p, visitId: id, date: visit.date, qty: milli(p.qty - (used.get(JSON.stringify([id, p.part]))?.qty || 0)) }))
+      .filter((p) => p.qty > 0);
+  });
+}
+
+/** Puts what draftRest reports back on the draft. */
+export function addRest(state, draft, rest) {
+  const line = draft.lines.find((l) => l.visitId === rest.visitId && l.part === rest.part);
+  if (line) {
+    const qty = parseDecimal(line.qty);
+    line.qty = decStr((qty > 0 ? qty : 0) + rest.qty);
+    return;
+  }
+  const visit = state.visits.find((v) => v.id === rest.visitId);
+  const part = openParts(state, visit).find((p) => p.part === rest.part);
+  draft.lines.push({ ...draftLine(visit.id, part), qty: decStr(rest.qty) });
 }
 
 export function makeDraft(state, clientId, visitIds, today) {
@@ -431,6 +496,8 @@ export function makeDraft(state, clientId, visitIds, today) {
   return {
     clientId,
     visitIds: visits.map((v) => v.id),
+    // Marks a draft whose lines say which part of a werkbon they bill.
+    parts: true,
     date: today,
     dueDate: addDays(today, state.settings.paymentDays),
     dueEdited: false,
@@ -508,9 +575,23 @@ export function finaliseInvoice(state, draft) {
   const lines = parseLines(draft.lines);
   if (!lines.length) throw new Error('Voeg minstens één lijn toe.');
   if (draft.vatMode === 'reverse' && !client.vat.trim()) throw new Error('Btw verlegd kan enkel als de klant een btw-nummer heeft.');
-  const visits = draft.visitIds.map((id) => state.visits.find((v) => v.id === id));
-  if (visits.some((v) => !v || v.clientId !== client.id || !isBillable(state, v))) {
-    throw new Error('Een werkbon in dit concept is niet meer beschikbaar. Verwijder het concept en begin opnieuw.');
+  const gone = 'Een werkbon in dit concept is niet meer beschikbaar. Verwijder het concept en begin opnieuw.';
+  let visits = draft.visitIds.map((id) => state.visits.find((v) => v.id === id));
+  if (visits.some((v) => !v || v.clientId !== client.id || !isBillable(state, v))) throw new Error(gone);
+  // A draft from before partial invoicing carries the whole werkbon.
+  if (!draft.parts && visits.some((v) => visitInvoices(state, v).length)) throw new Error(gone);
+  // Without an offerte only the chosen quantities are billed; the rest of a werkbon stays open.
+  let billed = null;
+  if (draft.parts && !draft.quoteId) {
+    // Something invoiced elsewhere since this draft was made must not be charged twice.
+    for (const l of draft.lines) {
+      if (!l.visitId || !isFilled(l)) continue;
+      const visit = visits.find((v) => v.id === l.visitId);
+      const open = visit && openParts(state, visit).find((p) => p.part === l.part);
+      if (!open || open.qty < l.of) throw new Error(gone);
+    }
+    billed = [...draftQuantities(draft).values()];
+    visits = visits.filter((v) => billed.some((b) => b.visitId === v.id));
   }
   const quote = draft.quoteId ? state.quotes.find((q) => q.id === draft.quoteId) : null;
   if (draft.quoteId && (!quote || quote.clientId !== client.id || !isQuoteBillable(state, quote))) {
@@ -551,7 +632,8 @@ export function finaliseInvoice(state, draft) {
     vatMode: draft.vatMode,
     ...totals(lines, draft.vatMode),
     footer: settings.footer,
-    visitIds: [...draft.visitIds],
+    visitIds: visits.map((v) => v.id),
+    ...(billed ? { billed } : {}),
     paid: null,
     ...(quote ? { quoteId: quote.id, quoteNumber: quote.number } : {}),
   };
@@ -559,7 +641,11 @@ export function finaliseInvoice(state, draft) {
   if (proef) settings.proefNext = seq + 1;
   else settings.counters[year] = seq + 1;
   state.invoices.push(invoice);
-  for (const v of visits) v.invoiceId = invoice.id;
+  for (const v of visits) {
+    // A proef invoice never hides a real one: older versions of the app only look at this field.
+    const real = proef && state.invoices.some((i) => i.id === v.invoiceId && !i.proef);
+    if (!real) v.invoiceId = invoice.id;
+  }
   return invoice;
 }
 
@@ -712,7 +798,9 @@ export function readBackup(data) {
   }
   if (!s.invoices.every((i) => typeof i.number === 'string' && Array.isArray(i.lines) && i.lines.every(isObj)
     && isObj(i.company) && isObj(i.client) && Array.isArray(i.workDates) && Array.isArray(i.visitIds)
-    && isDate(i.date) && Number.isInteger(i.totalCents))) fail('factuur beschadigd');
+    && isDate(i.date) && Number.isInteger(i.totalCents)
+    && (i.billed === undefined || (Array.isArray(i.billed) && i.billed.every((b) => isObj(b)
+      && typeof b.visitId === 'string' && typeof b.part === 'string' && Number.isFinite(b.qty)))))) fail('factuur beschadigd');
   if (!s.visits.every((v) => isDate(v.date))) fail('planning beschadigd');
   // Back-ups from before the offertes have none.
   if (s.quotes !== undefined && !(Array.isArray(s.quotes) && s.quotes.every((q) => isObj(q) && typeof q.id === 'string'
