@@ -1187,5 +1187,10 @@ export function demoState(today) {
   const bon = state.visits.find((v) => v.id === 'demo-v4');
   bon.signature = sign('Praktijk Van Damme', -4, visitContent(bon));
   markReminded(state.invoices.find((i) => i.visitIds.includes('demo-v7')), day(-3));
+  // One werkbon of which only a part is invoiced.
+  work('demo-v10', b, -8, 'Hagen scheren', done);
+  const part = makeDraft(state, b, ['demo-v10'], today);
+  part.lines[0].qty = '1';
+  bill(part, day(-7), { sent: day(-7) });
   return state;
 }
