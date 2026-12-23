@@ -2,6 +2,7 @@
 import * as L from './logic.js';
 import * as db from './store.js';
 import * as S from './sync.js';
+import { invoicePdf } from './pdf.js';
 
 let state = L.defaultState();
 let today = L.todayStr();
@@ -579,13 +580,14 @@ function dayView() {
   ] : [];
   const rainButton = isToday ? btn('Regendag: schuif open werk door', rain, 'btn rain') : null;
   const jobButton = btn('+ Eenmalige klus', () => jobDialog({ date: planDate }));
+  const hoursButton = planDate > today ? null : btn('+ Uren noteren', () => hoursDialog({ date: planDate }), 'btn primary');
   const list = visits.length ? visits.map(visitCard) : muted('Niets gepland.');
   const kicker = `${L.DAY_LONG[L.weekday(planDate)]} ${L.fmtDayYear(planDate).slice(3)}${state.settings.proef ? ' · proefmodus' : ''}`;
   if (wide.matches) {
     return {
       kicker,
       nodes: [alerts, h('div', { class: isToday ? 'dash' : 'dash single' },
-        h('div', { class: 'col' }, panel(`${isToday ? 'Vandaag' : L.fmtDay(planDate)} (${visits.length})`, h('div', { class: 'row' }, jobButton, rainButton), list)),
+        h('div', { class: 'col' }, panel(`${isToday ? 'Vandaag' : L.fmtDay(planDate)} (${visits.length})`, hoursButton, h('div', { class: 'row' }, jobButton, rainButton), list)),
         isToday ? [
           h('div', { class: 'col' }, panel(`Nog niet afgewerkt (${overdue.length})`, overdue.length ? overdue.map(visitCard) : muted('Niets blijven liggen.'))),
           h('div', { class: 'col' }, billingPanels()),
@@ -596,6 +598,7 @@ function dayView() {
     kicker,
     nodes: [
       alerts,
+      hoursButton,
       rainButton,
       overdue.length ? [h('h2', null, 'Nog niet afgewerkt'), overdue.map(visitCard), h('h2', null, 'Vandaag')] : null,
       list,
@@ -854,6 +857,69 @@ function jobDialog({ date, clientId, visit }) {
   ]);
 }
 
+/* ---------- uren noteren ---------- */
+
+/** Work done, entered in one go: client, hours, material. It lands with the werkbonnen to invoice. */
+function hoursDialog({ date = today, clientId } = {}) {
+  const clients = activeClients();
+  if (!clients.length) {
+    toast('Voeg eerst een klant toe.');
+    go('klanten');
+    return;
+  }
+  // Nothing preselected, so hours never land with the wrong client by accident.
+  const client = select([['', 'Kies een klant'], ...clients.map((c) => [c.id, c.name])], clientId || (clients.length === 1 ? clients[0].id : ''));
+  const when = input(date > today ? today : date, { type: 'date', max: today });
+  const hours = decimalInput('', { placeholder: 'bv. 3,5' });
+  const desc = input('Tuinwerk');
+  const catalogue = state.settings.materials;
+  const amounts = catalogue.map((m) => [m, decimalInput('', { class: 'qty', placeholder: '0', 'aria-label': `Aantal ${m.name} (${m.unit})` })]);
+  const other = input('');
+  const otherPrice = decimalInput('');
+  const planned = h('div', { class: 'note' });
+  const showPlanned = () => {
+    const open = liveVisits().filter((v) => v.clientId === client.value && v.date === when.value && v.status === 'open');
+    planned.hidden = !open.length;
+    planned.replaceChildren(
+      h('span', null, 'Voor deze klant staat die dag al een klus gepland. Vul die werkbon in, anders staat het werk er twee keer.'),
+      ...open.map((v) => btn(`Werkbon "${v.desc}" openen`, () => { closeDialogs(); go(`bon/${v.id}`); })));
+  };
+  for (const el of [client, when]) el.addEventListener('change', showPlanned);
+  showPlanned();
+  dialog('Uren noteren', h('div', { class: 'stack' },
+    field('Klant', client), field('Datum', when), planned, field('Gewerkte uren', hours), field('Omschrijving', desc),
+    catalogue.length ? h('h3', null, 'Materiaal (aantal)') : null,
+    amounts.map(([m, el]) => h('div', { class: 'item' }, h('span', { class: 'grow' }, `${m.name} (${m.unit})`), el)),
+    h('div', { class: 'two' }, field('Ander materiaal', other), field('Prijs excl. btw (€)', otherPrice))), [
+    {
+      label: 'Klaar', cls: 'btn primary', run() {
+        if (!clientById(client.value)) throw new Error('Kies een klant.');
+        if (!L.isDate(when.value) || when.value > today) throw new Error('Kies de dag waarop je gewerkt hebt.');
+        const worked = L.parseDecimal(hours.value);
+        if (!(worked > 0 && worked <= 24)) throw new Error('Vul de gewerkte uren in (bv. 3,5).');
+        const materials = [];
+        for (const [m, el] of amounts) {
+          if (!el.value.trim()) continue;
+          const qty = L.parseDecimal(el.value);
+          if (!(qty >= 0)) throw new Error(`${m.name}: vul een geldig aantal in.`);
+          if (qty) materials.push({ name: m.name, unit: m.unit, qty, priceCents: L.materialPrice(state, client.value, m) });
+        }
+        if (other.value.trim() || otherPrice.value.trim()) {
+          const priceCents = L.parseCents(otherPrice.value);
+          if (!other.value.trim() || Number.isNaN(priceCents)) throw new Error('Ander materiaal: vul een omschrijving en een prijs in.');
+          materials.push({ name: other.value.trim(), unit: 'stuk', qty: 1, priceCents });
+        }
+        const added = L.loggedVisit({
+          clientId: client.value, date: when.value, hours: worked, desc: desc.value.trim() || 'Tuinwerk', materials,
+        });
+        update(() => state.visits.push(added));
+        toast(`${L.decStr(worked)} u genoteerd bij ${clientName(added.clientId)}. Staat bij "te factureren".`);
+      },
+    },
+    { label: 'Annuleren' },
+  ]);
+}
+
 /* ---------- Klanten ---------- */
 
 const CLIENT_FIELDS = [
@@ -1093,6 +1159,7 @@ function viewClient(id) {
               }), true), 'btn danger')))),
           btn('+ Onderhoud toevoegen', () => taskDialog(id, null), 'btn primary'),
           btn('+ Eenmalige klus', () => jobDialog({ date: today, clientId: id })),
+          btn('+ Uren noteren', () => hoursDialog({ clientId: id })),
         ],
       upcoming.length ? [h('h2', null, 'Gepland'), upcoming.map(visitCard)] : null,
       done.length ? [h('h2', null, 'Laatst afgewerkt'), done.map((v) => h('a', { class: 'card', href: `#bon/${v.id}` }, h('strong', null, L.fmtDayYear(v.date)), h('span', { class: 'muted' }, v.desc)))] : null,
@@ -1528,39 +1595,91 @@ function viewDraft() {
 }
 
 function invoiceSheet(inv) {
-  const c = inv.company;
-  const k = inv.client;
-  const lines = (...items) => items.filter(Boolean).map((x) => h('div', null, x));
+  const doc = L.invoiceText(inv);
+  const logoId = inv.company.logoId;
+  const lines = (items) => items.map((x) => h('div', null, x));
   const row = (label, value, cls = '') => h('div', { class: `between ${cls}` }, h('span', null, label), h('span', null, value));
   return h('article', { class: 'a4' },
-    inv.proef ? h('div', { class: 'watermark' }, 'PROEF – geen geldige factuur') : null,
+    doc.watermark ? h('div', { class: 'watermark' }, doc.watermark) : null,
     h('header', { class: 'inv-head' },
-      h('div', null, c.logoId ? storedImage(c.logoId, `Logo ${c.name}`) : null),
-      h('div', { class: 'supplier' },
-        h('strong', null, c.name),
-        lines(c.street, [c.zip, c.city].filter(Boolean).join(' '), c.vat && `Btw ${c.vat}`, c.iban && `IBAN ${c.iban}`, c.bic && `BIC ${c.bic}`, c.phone, c.email))),
+      h('div', null, logoId ? storedImage(logoId, `Logo ${doc.company.name}`) : null),
+      h('div', { class: 'supplier' }, h('strong', null, doc.company.name), lines(doc.company.lines))),
     h('div', { class: 'inv-meta' },
-      h('div', null,
-        h('h2', null, 'Factuur'),
-        row('Nummer', inv.number), row('Factuurdatum', L.fmtDate(inv.date)), row('Vervaldag', L.fmtDate(inv.dueDate)),
-        inv.workDates.length ? row('Datum werken', inv.workDates.map(L.fmtDate).join(', ')) : null),
-      h('div', { class: 'customer' },
-        h('strong', null, k.name),
-        lines(k.contact && `t.a.v. ${k.contact}`, k.street, [k.zip, k.city].filter(Boolean).join(' '), k.vat && `Btw ${k.vat}`))),
+      h('div', null, h('h2', null, 'Factuur'), doc.meta.map(([label, value]) => row(label, value))),
+      h('div', { class: 'customer' }, h('strong', null, doc.customer.name), lines(doc.customer.lines))),
     h('table', null,
-      h('thead', null, h('tr', null, ['Omschrijving', 'Aantal', 'Prijs excl.', 'Bedrag'].map((t) => h('th', { scope: 'col' }, t)))),
-      h('tbody', null, inv.lines.map((l) => h('tr', null,
-        h('td', null, l.desc),
-        h('td', null, `${L.decStr(l.qty)} ${l.unit}`),
-        h('td', null, L.euro(l.priceCents)),
-        h('td', null, L.euro(l.amountCents)))))),
+      h('thead', null, h('tr', null, doc.head.map((t) => h('th', { scope: 'col' }, t)))),
+      h('tbody', null, doc.rows.map((cells) => h('tr', null, cells.map((c) => h('td', null, c)))))),
     h('div', { class: 'inv-totals' },
-      row('Subtotaal', L.euro(inv.subtotalCents)),
-      row(`Btw ${inv.rate}%`, L.euro(inv.vatCents)),
-      row('Te betalen', L.euro(inv.totalCents), 'total')),
-    L.VAT_TEXT[inv.vatMode] ? h('p', null, L.VAT_TEXT[inv.vatMode]) : null,
-    h('p', null, `Gelieve ${L.euro(inv.totalCents)} te betalen voor ${L.fmtDate(inv.dueDate)}${c.iban ? ` op ${c.iban}` : ''} met vermelding van de gestructureerde mededeling `, h('strong', null, inv.ogm), '.'),
-    inv.footer ? h('p', { class: 'pre footer' }, inv.footer) : null);
+      doc.totals.map(([label, value], i) => row(label, value, i === doc.totals.length - 1 ? 'total' : ''))),
+    doc.vatText ? h('p', null, doc.vatText) : null,
+    h('p', null, doc.payment.before, h('strong', null, doc.payment.ogm), '.'),
+    doc.footer ? h('p', { class: 'pre footer' }, doc.footer) : null);
+}
+
+/** The stored logo as JPEG bytes on white, the only image form the PDF writer takes. */
+async function logoJpeg(id) {
+  const data = await db.getPhoto(id);
+  if (!data) return null;
+  const img = new Image();
+  img.src = data;
+  await img.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0);
+  const base64 = canvas.toDataURL('image/jpeg', 0.92).split(',')[1];
+  return { bytes: Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), width: canvas.width, height: canvas.height };
+}
+
+async function invoiceFile(inv) {
+  // A broken logo must not keep the invoice from being sent.
+  const logo = inv.company.logoId ? await logoJpeg(inv.company.logoId).catch(() => null) : null;
+  return new File([invoicePdf(L.invoiceText(inv), logo)], `Factuur-${inv.number}.pdf`, { type: 'application/pdf' });
+}
+
+function downloadFile(file) {
+  const url = URL.createObjectURL(file);
+  const a = h('a', { href: url, download: file.name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+/**
+ * Share and save buttons for one invoice. The file is made beforehand, because a phone only lets
+ * the app share right after a tap.
+ */
+function pdfActions(inv) {
+  let file = null;
+  const share = btn('Delen via WhatsApp of mail', () => {
+    navigator.share({ files: [file] }).catch((err) => {
+      if (err.name !== 'AbortError') toast('Delen lukt niet. Kies "Pdf bewaren" en voeg het bestand zelf toe.');
+    });
+  }, 'btn primary', { disabled: true });
+  const save = btn('Pdf bewaren', () => downloadFile(file), 'btn', { disabled: true });
+  const hint = h('p', { class: 'muted', hidden: true });
+  invoiceFile(inv).then((made) => {
+    file = made;
+    save.disabled = false;
+    if (navigator.canShare?.({ files: [file] })) share.disabled = false;
+    else {
+      share.hidden = true;
+      save.className = 'btn primary';
+      hint.textContent = 'Dit toestel kan niet rechtstreeks delen. Bewaar de pdf en voeg ze toe in WhatsApp of je mail.';
+      hint.hidden = false;
+    }
+  }).catch(() => {
+    share.hidden = true;
+    save.hidden = true;
+    hint.textContent = 'De pdf maken lukt niet. Gebruik "Afdrukken" en kies "Bewaar als PDF".';
+    hint.hidden = false;
+  });
+  return [share, h('div', { class: 'row' }, save, btn('Afdrukken', () => window.print())), hint];
 }
 
 function viewInvoice(id) {
@@ -1573,10 +1692,10 @@ function viewInvoice(id) {
     nodes: [
       backLink('facturen', 'Facturen'),
       peppolWarning(inv.client.vat),
-      h('div', { class: 'row no-print' },
-        btn('PDF / afdrukken', () => window.print(), 'btn primary'),
-        btn(inv.paid ? 'Toch niet betaald' : 'Markeer als betaald', () => update(() => { inv.paid = inv.paid ? null : today; }))),
-      h('p', { class: 'muted no-print' }, inv.paid ? `Betaald gemarkeerd op ${L.fmtDate(inv.paid)}.` : 'Kies in het afdrukvenster "Bewaar als PDF" om te mailen.'),
+      h('div', { class: 'stack no-print' },
+        pdfActions(inv),
+        btn(inv.paid ? 'Toch niet betaald' : 'Markeer als betaald', () => update(() => { inv.paid = inv.paid ? null : today; })),
+        inv.paid ? muted(`Betaald gemarkeerd op ${L.fmtDate(inv.paid)}.`) : null),
       invoiceSheet(inv),
     ],
   };
@@ -1591,12 +1710,7 @@ async function makeBackup() {
   const file = new File([JSON.stringify(data)], `tuinmanager-backup-${today}.json`, { type: 'application/json' });
   const saved = () => update(() => { state.settings.lastBackup = today; });
   const download = () => {
-    const url = URL.createObjectURL(file);
-    const a = h('a', { href: url, download: file.name });
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    downloadFile(file);
     saved();
   };
   const actions = [{ label: 'Download', cls: 'btn primary', run: download }];

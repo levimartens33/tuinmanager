@@ -3,6 +3,7 @@ process.env.TZ = 'Europe/Brussels';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as L from './logic.js';
+import { invoicePdf, winAnsi } from './pdf.js';
 
 const ALL = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const slots = (start, freq, from, to, months = ALL) => L.taskSlots({ start, freq, months }, from, to);
@@ -360,4 +361,57 @@ test('editing without a change, or a finished visit, does nothing', () => {
   v.status = 'done';
   assert.equal(L.editVisit(v, { desc: 'Anders' }), false);
   assert.equal(v.desc, 'Maaien');
+});
+
+test('hours noted afterwards are billed at the client rate, together with the material', () => {
+  const s = stateWithTask('2027-04-05');
+  s.clients[0].rateCents = 5000;
+  const v = L.loggedVisit({ clientId: 'c1', date: '2027-04-02', hours: 3.5, desc: 'Tuinwerk', materials: [{ name: 'Schors', unit: 'zak', qty: 2, priceCents: 800 }] });
+  s.visits.push(v);
+  assert.equal(L.isBillable(s, v), true);
+  const draft = L.makeDraft(s, 'c1', [v.id], '2027-04-05');
+  assert.deepEqual(draft.lines.map((l) => [l.qty, l.unit, l.price]), [['3,5', 'uur', '50,00'], ['2', 'zak', '8,00']]);
+  assert.equal(L.finaliseInvoice(s, draft).subtotalCents, 19100);
+});
+
+const pdfText = (bytes) => Buffer.from(bytes).toString('latin1');
+
+/** Every cross-reference offset must point at its object, or readers reject or repair the file. */
+function checkPdf(bytes) {
+  const s = pdfText(bytes);
+  assert.ok(s.startsWith('%PDF-1.4'));
+  const xref = Number(/startxref\n(\d+)\n%%EOF\n$/.exec(s)[1]);
+  assert.ok(s.startsWith('xref\n', xref));
+  const offsets = [...s.slice(xref).matchAll(/^(\d{10}) 00000 n $/gm)].map((m) => Number(m[1]));
+  offsets.forEach((offset, i) => assert.ok(s.startsWith(`${i + 1} 0 obj\n`, offset), `object ${i + 1}`));
+  return s;
+}
+
+function exampleInvoice(proef, extraLines = 0) {
+  const s = stateWithTask('2027-04-05');
+  s.settings.proef = proef;
+  s.settings.company = { name: 'Tuinen (Test)', street: 'B 2', zip: '1000', city: 'Brussel', vat: 'BE 1', iban: 'BE68 5390 0754 7034', bic: '', phone: '', email: '', example: false };
+  s.visits[0].status = 'done';
+  const draft = L.makeDraft(s, 'c1', [s.visits[0].id], '2027-04-05');
+  for (let i = 0; i < extraLines; i++) draft.lines.push({ desc: `Extra lijn ${i}`, qty: '1', unit: 'stuk', price: '1' });
+  return L.finaliseInvoice(s, draft);
+}
+
+test('the PDF holds the invoice, and the PROEF stamp only in proefmodus', () => {
+  const proef = exampleInvoice(true);
+  const s = checkPdf(invoicePdf(L.invoiceText(proef)));
+  for (const word of ['PROEF', 'Tuinen', '\\(Test\\)', proef.ogm, '\x80', 'PROEF-001']) assert.ok(s.includes(word), word);
+  assert.ok(!checkPdf(invoicePdf(L.invoiceText(exampleInvoice(false)))).includes('PROEF'));
+});
+
+test('a long invoice runs over several pages', () => {
+  const s = checkPdf(invoicePdf(L.invoiceText(exampleInvoice(true, 80))));
+  const pages = Number(/\/Type \/Pages \/Count (\d+)/.exec(s)[1]);
+  assert.ok(pages >= 3);
+  assert.equal(s.split('PROEF \x96 geen').length - 1, pages);
+  assert.ok(s.includes(`(Pagina ${pages} van ${pages})`));
+});
+
+test('characters outside the PDF font are replaced, never dropped', () => {
+  assert.equal(winAnsi('€ é – ’ Łukasz č 漢'), '\x80 é \x96 \x92 Lukasz c ?');
 });

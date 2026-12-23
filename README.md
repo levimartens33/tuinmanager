@@ -10,6 +10,11 @@ Op een breed scherm (vanaf 900 px) krijg je een desktopweergave; telefoon en com
 - **Planning** toont een dag, week of maand; je keuze wordt op dit toestel onthouden. Op een breed scherm versleep je een klus naar een andere dag.
 - Per klant kan je bij "Bewerken" een eigen uurtarief en eigen materiaalprijzen instellen. Leeg = de standaardprijs uit Instellingen. Een prijs op de afspraak of klus zelf gaat voor. Definitieve facturen veranderen nooit.
 
+## Uren noteren en facturen delen
+
+- **Uren noteren** (bij Planning en op de klantfiche): klant, uren en materiaal invullen, zonder eerst iets te plannen. Het komt als afgesloten werkbon bij "Te factureren", aan het uurtarief van de klant.
+- Op een factuur stuur je met **Delen** de pdf rechtstreeks door via WhatsApp of mail. Kan het toestel dat niet, dan bewaar je de pdf en voeg je ze zelf toe.
+
 ## Lokaal starten
 
 ```sh
@@ -29,7 +34,7 @@ Dit kan pas nadat de map op een **https**-adres staat (elke statische hosting vo
 - **Android (Chrome):** adres openen, menu (drie puntjes), "App installeren" of "Toevoegen aan startscherm".
 
 Begin meteen in de geïnstalleerde app: op iPhone heeft die een eigen opslag, los van Safari.
-Lukt "PDF / afdrukken" niet vanuit de geïnstalleerde app, zet dan een back-up over naar Safari en druk daar af.
+Lukt "Afdrukken" niet vanuit de geïnstalleerde app, gebruik dan "Delen" en druk de pdf van daaruit af.
 
 ## Back-up
 
