@@ -7,19 +7,19 @@ Op een breed scherm (vanaf 900 px) krijg je een desktopweergave; telefoon en com
 
 ## Planning en tarieven
 
-- **Planning** toont een dag, week of maand; je keuze wordt op dit toestel onthouden. Op een breed scherm versleep je een klus naar een andere dag.
-- Per klant kan je bij "Bewerken" een eigen uurtarief en eigen materiaalprijzen instellen. Leeg = de standaardprijs. Een prijs op de afspraak of klus zelf gaat voor. Definitieve facturen veranderen nooit.
+- **Planning** toont een dag, week of maand; je keuze wordt op dit toestel onthouden. Op een breed scherm versleep je een werkbon naar een andere dag.
+- Per klant kan je bij "Bewerken" een eigen uurtarief en eigen materiaalprijzen instellen. Leeg = de standaardprijs. Een prijs op de afspraak of werkbon zelf gaat voor. Definitieve facturen veranderen nooit.
 
 ## Personeel
 
 - Onder **Personeel** zet je de mensen met wie je werkt: naam, telefoon (optioneel) en een kleur. Werk je alleen, laat de lijst leeg; dan verandert er niets.
-- Bij een klus, terugkerend onderhoud, werkbon of bij uren noteren duid je aan wie het doet. In de planning filter je op persoon.
+- Bij een werkbon of terugkerend onderhoud duid je aan wie het doet. In de planning filter je op persoon.
 - Wie erop staat, verandert niets aan uren of bedragen: de gewerkte tijd komt zoals je ze invult op de factuur.
-- Zet je iemand op inactief of verwijder je die, dan verdwijnt die uit de geplande klussen. Op afgewerkte werkbonnen blijft de naam staan.
+- Zet je iemand op inactief of verwijder je die, dan verdwijnt die uit de geplande werkbonnen. Op afgewerkte werkbonnen blijft de naam staan.
 
 ## Materiaal
 
-De tab **Materiaal** bevat een standaardlijst met gewone eenheden, zonder prijzen. Vul je eigen prijs in; pas dan kan je het materiaal kiezen bij uren noteren en op werkbonnen.
+De tab **Materiaal** bevat een standaardlijst met gewone eenheden, zonder prijzen. Vul je eigen prijs in; pas dan kan je het materiaal kiezen op een werkbon.
 
 ## Offertes en werkbonnen
 
@@ -41,9 +41,9 @@ De tab **Materiaal** bevat een standaardlijst met gewone eenheden, zonder prijze
 - Een werkbon is **afgesloten** zodra alles erop op een factuur staat; de factuur neemt het dan over. Met **Afsluiten** maak je die factuur, of zet je de rest er gratis op.
 - Op een conceptfactuur kies je welke lijnen en aantallen erop komen. De rest blijft bij "nog te factureren" tot ze op een volgende factuur staat. Iets gratis geven doe je met een lijn aan prijs 0.
 
-## Uren noteren en facturen delen
+## Nieuwe werkbon en facturen delen
 
-- **Uren noteren** (bij Planning, Werkbonnen en op de klantfiche): klant, uren en materiaal invullen, zonder eerst iets te plannen. Het komt als afgewerkte werkbon bij Werkbonnen, nog te factureren, aan het uurtarief van de klant.
+- **+ Werkbon** (bij Planning, Werkbonnen en op de klantfiche) vraagt eerst of het werk nog ingepland moet worden of al uitgevoerd is. Bij al uitgevoerd vul je klant, uren en materiaal in; het komt als afgewerkte werkbon bij Werkbonnen, nog te factureren, aan het uurtarief van de klant.
 - Op een factuur stuur je met **Delen** de pdf rechtstreeks door via WhatsApp of mail. Kan het toestel dat niet, dan bewaar je de pdf en voeg je ze zelf toe.
 
 ## Lokaal starten
