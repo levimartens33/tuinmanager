@@ -1941,7 +1941,10 @@ const STEPS = [['offertes', 'Offertes'], ['werkbonnen', 'Werkbonnen'], ['facture
 /** The three steps a job goes through; picks which one is listed. */
 function flow(current) {
   return h('div', { class: 'flow', role: 'navigation', 'aria-label': 'Stappen' },
-    STEPS.map(([route, label]) => h('a', { href: `#${route}`, 'aria-current': current === route ? 'step' : null }, label)));
+    STEPS.map(([route, label], i) => [
+      i ? h('span', { 'aria-hidden': 'true' }, '→') : null,
+      h('a', { href: `#${route}`, 'aria-current': current === route ? 'step' : null }, label),
+    ]));
 }
 
 /** The previous and next document of one job. A step without route is the page itself. */
