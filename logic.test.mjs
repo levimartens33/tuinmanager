@@ -620,3 +620,50 @@ test('an offerte changed after sending counts as not sent', () => {
   quote.lines[0].price = '950';
   assert.equal(L.quoteStep(s, quote, '2027-04-03'), 'draft');
 });
+
+test('staff on a task follows into its visits and changes nothing about hours or price', () => {
+  const today = '2027-04-05';
+  const s = stateWithTask(today);
+  s.staff.push({ id: 'p1', name: 'A', phone: '', color: '', active: true, removed: false });
+  const before = s.visits.map((v) => [v.date, v.hours, v.priceCents]);
+  const [moved, other] = s.visits.slice(1);
+  L.moveVisit(moved, '2027-04-13');
+  L.editVisit(other, { staff: [] });
+  other.staff = ['p2'];
+  other.touched = true;
+  const task = s.tasks[0];
+  L.followTaskStaff(s, task, ['p1'], today);
+  task.staff = ['p1'];
+  L.regenerateTask(s, task.id, today);
+  assert.deepEqual(s.visits.find((v) => v.id === moved.id).staff, ['p1']);
+  assert.deepEqual(s.visits.find((v) => v.id === other.id).staff, ['p2']);
+  assert.deepEqual(s.visits.find((v) => v.date === today).staff, ['p1']);
+  assert.equal(s.visits.length, before.length);
+  assert.ok(s.visits.every((v) => v.hours === 1 && v.priceCents === 7500));
+});
+
+test('a removed person stays on finished werkbonnen and leaves the planning', () => {
+  const today = '2027-04-05';
+  const s = stateWithTask(today, { staff: ['p1'] });
+  s.staff.push({ id: 'p1', name: 'A', phone: '0470', color: '', active: true, removed: false });
+  const done = s.visits.find((v) => v.date === today);
+  done.status = 'done';
+  L.removeStaff(s, 'p1');
+  assert.deepEqual(L.listedStaff(s), []);
+  assert.deepEqual(L.staffOn(s, done).map((p) => p.name), ['A']);
+  assert.equal(s.staff[0].phone, '');
+  assert.deepEqual(s.tasks[0].staff, []);
+  assert.ok(s.visits.filter((v) => v.status === 'open').every((v) => !v.staff.length));
+});
+
+test('staff survive a back-up, and older back-ups without them still load', () => {
+  const s = L.defaultState();
+  s.staff.push({ id: 'p1', name: 'A', phone: '', color: '#2f6fb0', active: true, removed: false });
+  const backup = (state) => ({ app: 'tuinplanner', version: 1, state: JSON.parse(JSON.stringify(state)), photos: {} });
+  assert.equal(L.readBackup(backup(s)).state.staff[0].name, 'A');
+  const old = backup(s);
+  delete old.state.staff;
+  assert.deepEqual(L.readBackup(old).state.staff, []);
+  old.state.staff = [{ id: 'p1' }];
+  assert.throws(() => L.readBackup(old), /personeel/);
+});

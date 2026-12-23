@@ -16,6 +16,8 @@ try {
 let selectedVisit = null;
 let clientSearch = '';
 let showArchived = false;
+// Planning filter: '' everyone, 'none' nobody assigned, otherwise a staff id.
+let planStaff = '';
 // Finished groups opened completely, and the chosen status, per step of Opvolging.
 const showAll = new Set();
 const stepFilter = {};
@@ -382,6 +384,7 @@ async function startDemo() {
   state = L.demoState(today);
   Object.assign(stepFilter, { offertes: 'all', werkbonnen: 'all', facturen: 'all' });
   followClient = '';
+  planStaff = '';
   planDate = today;
   go('offertes');
 }
@@ -389,6 +392,7 @@ async function startDemo() {
 async function stopDemo() {
   demo = false;
   followClient = '';
+  planStaff = '';
   await reload();
   go('planning');
 }
@@ -410,6 +414,42 @@ function ensureMaterials() {
 function ensureVisits(until) {
   if (L.generateVisits(state, today, until)) persist();
 }
+
+/* ---------- wie ---------- */
+
+// Set as a property: the content security policy blocks style attributes.
+function dot(p) {
+  const el = h('span', { class: 'dot', 'aria-hidden': 'true' });
+  el.style.background = p.color;
+  return el;
+}
+/** The names with their colour, or nothing when nobody is assigned. */
+function who(item) {
+  const people = L.staffOn(state, item);
+  return people.length ? h('span', { class: 'who' }, people.map((p) => h('span', null, dot(p), p.name))) : null;
+}
+const whoText = (item) => L.staffOn(state, item).map((p) => p.name).join(', ');
+
+/** Tappable names. Returns null when there is nobody to choose, so a gardener on their own sees nothing. */
+function staffPicker(selected = [], onChange) {
+  const options = [...L.activeStaff(state), ...L.staffOn(state, { staff: selected }).filter((p) => !p.active)];
+  if (!options.length) return null;
+  const chosen = new Set(selected);
+  const node = h('div', { class: 'stack' }, h('span', { class: 'label' }, 'Wie? (optioneel)'),
+    h('div', { class: 'status-bar', role: 'group', 'aria-label': 'Wie' }, options.map((p) => {
+      const b = btn([dot(p), p.name], () => {
+        if (chosen.has(p.id)) chosen.delete(p.id);
+        else chosen.add(p.id);
+        b.setAttribute('aria-pressed', String(chosen.has(p.id)));
+        onChange?.([...chosen]);
+      }, 'status-chip person', { 'aria-pressed': String(chosen.has(p.id)) });
+      return b;
+    })));
+  return { node, read: () => [...chosen] };
+}
+
+/** The staff a new job starts with: the person the planning is filtered on. */
+const filteredStaff = () => (L.activeStaff(state).some((p) => p.id === planStaff) ? [planStaff] : []);
 
 /* ---------- routing ---------- */
 
@@ -437,7 +477,7 @@ function render() {
   const route = `${view}/${id || ''}`;
   const views = {
     planning: viewPlanning, klanten: viewClients, klant: viewClient, werkbonnen: viewWorkOrders, bon: viewWorkOrder,
-    materiaal: viewMaterials, offertes: viewQuotes, offerte: viewQuote, offertebewerk: viewQuoteEdit, facturen: viewInvoices, concept: viewDraft, factuur: viewInvoice, instellingen: viewSettings,
+    personeel: viewStaff, materiaal: viewMaterials, offertes: viewQuotes, offerte: viewQuote, offertebewerk: viewQuoteEdit, facturen: viewInvoices, concept: viewDraft, factuur: viewInvoice, instellingen: viewSettings,
   };
   const scroll = route === lastRoute ? $main.scrollTop : 0;
   if (view === 'bon' && !lastRoute.startsWith('bon/')) bonFrom = lastRoute.startsWith('planning/') ? 'planning' : 'werkbonnen';
@@ -501,6 +541,7 @@ function visitCard(v) {
     h('span', { class: 'grow' },
       h('strong', null, clientName(v.clientId)),
       h('span', { class: 'muted' }, v.desc),
+      who(v),
       h('span', { class: 'muted' }, [c?.city, overdue ? `gepland ${L.fmtDay(v.date)}` : null].filter(Boolean).join(' · '))),
     running ? badge('Klok loopt', 'warn') : L.isClosed(state, v) ? badge('Afgesloten') : v.status === 'done' ? badge('Klaar', 'ok') : overdue ? badge('Te laat', 'warn') : badge('Open'));
 }
@@ -578,7 +619,7 @@ function openDay(date) {
   go('planning');
 }
 
-const visitsOn = (date) => liveVisits().filter((v) => v.date === date)
+const visitsOn = (date) => plannedVisits().filter((v) => v.date === date)
   .sort((a, b) => (a.status === 'done') - (b.status === 'done') || byName(a, b));
 const countText = (n) => (n === 1 ? '1 klus' : `${n} klussen`);
 
@@ -615,6 +656,7 @@ function viewPlanning() {
     selectedVisit = null;
     render();
   };
+  const filter = staffFilter();
   const view = month ? monthView() : planMode === 'week' ? weekView() : dayView();
   const bar = h('div', { class: 'plan-bar' },
     h('div', { class: 'switch', role: 'group', 'aria-label': 'Weergave' }, [['day', 'Dag'], ['week', 'Week'], ['month', 'Maand']].map(([mode, label]) => btn(label,
@@ -624,13 +666,27 @@ function viewPlanning() {
       periodPicker(),
       btn('›', shift(1), 'btn', { 'aria-label': 'Volgende' }),
       btn('Vandaag', () => { planDate = today; selectedVisit = null; render(); })));
-  return { title: 'Planning', kicker: view.kicker, nodes: [bar, view.nodes] };
+  return { title: 'Planning', kicker: view.kicker, nodes: [bar, filter, view.nodes] };
 }
+
+/** Shown once there are staff. Also resets a filter on someone who is gone. */
+function staffFilter() {
+  const people = L.activeStaff(state);
+  if (planStaff !== 'none' && !people.some((p) => p.id === planStaff)) planStaff = '';
+  if (!people.length) { planStaff = ''; return null; }
+  return h('div', { class: 'status-bar staff-filter', role: 'group', 'aria-label': 'Toon de planning van' },
+    [{ id: '', name: 'Iedereen' }, ...people, { id: 'none', name: 'Niemand' }].map((p) => btn([p.color ? dot(p) : null, p.name],
+      () => { planStaff = p.id; selectedVisit = null; render(); }, 'status-chip person', { 'aria-pressed': String(planStaff === p.id) })));
+}
+
+/** The visits of the planning, narrowed to the chosen person. */
+const plannedVisits = () => liveVisits().filter((v) => !planStaff
+  || (planStaff === 'none' ? !L.staffOn(state, v).length : v.staff?.includes(planStaff)));
 
 /* ----- day ----- */
 
 /** The next planned visits after `date`, so an empty day still says where to go. */
-const comingAfter = (date) => liveVisits().filter((v) => v.status === 'open' && v.date > date && v.date >= today)
+const comingAfter = (date) => plannedVisits().filter((v) => v.status === 'open' && v.date > date && v.date >= today)
   .sort((a, b) => a.date.localeCompare(b.date) || byName(a, b)).slice(0, 3);
 
 const visitLine = (v, sub) => h('a', { class: 'line', href: `#bon/${v.id}` },
@@ -640,7 +696,7 @@ function dayView() {
   ensureVisits(planDate);
   const isToday = planDate === today;
   const visits = visitsOn(planDate);
-  const overdue = isToday ? liveVisits().filter((v) => v.status === 'open' && v.date < today).sort((a, b) => a.date.localeCompare(b.date)) : [];
+  const overdue = isToday ? plannedVisits().filter((v) => v.status === 'open' && v.date < today).sort((a, b) => a.date.localeCompare(b.date)) : [];
   const running = timerVisit();
   const hours = visits.reduce((t, v) => t + v.hours, 0);
   const name = isToday ? 'vandaag' : `op ${L.fmtDay(planDate)}`;
@@ -662,7 +718,7 @@ function dayView() {
       h('div', { class: 'agenda-actions' },
         btn('+ Klus', () => jobDialog({ date: planDate }), 'btn primary'),
         planDate > today ? null : btn('+ Uren noteren', () => hoursDialog({ date: planDate })),
-        isToday && visits.some((v) => v.status === 'open') ? btn('Regendag: schuif open werk door', rain, 'btn rain') : null),
+        isToday && !planStaff && visits.some((v) => v.status === 'open') ? btn('Regendag: schuif open werk door', rain, 'btn rain') : null),
       overdue.length ? h('section', { class: 'overdue' },
         h('h2', null, `Nog niet afgewerkt (${overdue.length})`),
         overdue.map((v) => visitLine(v, `gepland ${L.fmtDay(v.date)} · ${v.desc}`))) : null,
@@ -695,7 +751,7 @@ function removeVisit(v, after) {
 function weekVisit(v) {
   const selected = selectedVisit === v.id;
   const chip = btn(
-    `${clientName(v.clientId)} · ${v.desc} (${L.decStr(v.hours)} u)${v.status === 'done' ? ' · klaar' : ''}`,
+    `${clientName(v.clientId)} · ${v.desc} (${L.decStr(v.hours)} u)${whoText(v) ? ` · ${whoText(v)}` : ''}${v.status === 'done' ? ' · klaar' : ''}`,
     () => { selectedVisit = selected ? null : v.id; render(); },
     `chip${selected ? ' on' : ''}`, { 'aria-expanded': String(selected) });
   return selected ? [chip, movePanel(v, 6)] : chip;
@@ -726,15 +782,16 @@ function calendarCard(v, compact) {
   // A div, because Firefox cannot drag a button.
   return h('div', {
     class: `event${compact ? ' compact' : ''}${selected ? ' on' : ''}${open ? '' : ' done'}`, role: 'button', tabindex: '0', 'aria-expanded': String(selected),
-    title: compact ? `${clientName(v.clientId)} · ${v.desc} · ${hours}` : null,
+    title: compact ? [clientName(v.clientId), v.desc, hours, whoText(v)].filter(Boolean).join(' · ') : null,
     draggable: open ? 'true' : null,
     onclick: toggle,
     onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } },
     ondragstart: (e) => { draggedVisit = v.id; e.dataTransfer.setData('text/plain', v.id); e.dataTransfer.effectAllowed = 'move'; },
     ondragend: () => { draggedVisit = null; },
   },
+    compact ? L.staffOn(state, v).map(dot) : null,
     h('strong', null, clientName(v.clientId)),
-    compact ? null : [h('span', null, v.desc), h('span', { class: 'muted' }, hours)]);
+    compact ? null : [h('span', null, v.desc), h('span', { class: 'muted' }, hours), who(v)]);
 }
 
 function dropTarget(el, date) {
@@ -758,7 +815,7 @@ function dropTarget(el, date) {
 
 /** Move panel above a desktop calendar for the clicked visit. */
 function selectedPanel(from, to) {
-  const v = liveVisits().find((x) => x.id === selectedVisit && x.date >= from && x.date <= to);
+  const v = plannedVisits().find((x) => x.id === selectedVisit && x.date >= from && x.date <= to);
   return v ? card(h('strong', null, `${clientName(v.clientId)} · ${v.desc} · ${L.fmtDay(v.date)}`), movePanel(v, 7)) : null;
 }
 
@@ -780,7 +837,7 @@ function weekView() {
   ensureVisits(end);
   const days = [0, 1, 2, 3, 4, 5, 6].map((i) => {
     const date = L.addDays(start, i);
-    const visits = liveVisits().filter((v) => v.date === date).sort(byName);
+    const visits = plannedVisits().filter((v) => v.date === date).sort(byName);
     const hours = visits.reduce((t, v) => t + v.hours, 0);
     if (wide.matches) return calendarDay(date, i, visits, hours);
     if (i === 6 && !visits.length) return null;
@@ -902,12 +959,13 @@ function jobDialog({ date, clientId, visit, quote }) {
   const when = input(visit?.date || date, { type: 'date' });
   const hours = decimalInput(L.decStr(visit?.hours ?? 1));
   const billing = billingFields(visit || {}, client.value);
+  const people = staffPicker(visit ? visit.staff : filteredStaff());
   client.addEventListener('change', () => billing.setClient(client.value));
   const title = visit ? 'Klus bewerken' : 'Eenmalige klus';
   dialog(title, h('div', { class: 'stack' },
     recurring ? h('div', { class: 'note' }, 'Deze beurt komt uit terugkerend onderhoud. Je wijzigt alleen deze beurt. De reeks pas je aan op de klantfiche.') : null,
     quote ? muted(`Voor offerte ${quote.number}. De prijs staat in de offerte.`) : null,
-    field('Klant', client), field('Omschrijving', desc), field('Datum', when), field('Geschatte uren', hours), inQuote ? null : billing.nodes), [
+    field('Klant', client), field('Omschrijving', desc), field('Datum', when), field('Geschatte uren', hours), people?.node, inQuote ? null : billing.nodes), [
     {
       label: visit ? 'Bewaren' : 'Inplannen', cls: 'btn primary', run() {
         if (!desc.value.trim()) throw new Error('Vul een omschrijving in.');
@@ -916,6 +974,9 @@ function jobDialog({ date, clientId, visit, quote }) {
           clientId: client.value, desc: desc.value.trim(), date: when.value, hours: readHours(hours),
           ...(!inQuote ? billing.read() : visit ? {} : { billing: 'hourly', priceCents: null }),
         };
+        const staff = people?.read() ?? [];
+        // Only a real change may mark the job as edited.
+        if (visit ? people && !L.sameStaff(staff, visit.staff) : staff.length) data.staff = staff;
         if (visit) {
           update(() => { L.editVisit(visit, data); });
           return;
@@ -946,6 +1007,7 @@ function hoursDialog({ date = today, clientId, quoteId } = {}) {
   const when = input(date > today ? today : date, { type: 'date', max: today });
   const hours = decimalInput('', { placeholder: 'bv. 3,5' });
   const desc = input('Tuinwerk');
+  const people = staffPicker(filteredStaff());
   const catalogue = L.pricedMaterials(state);
   const amounts = catalogue.map((m) => [m, decimalInput('', { class: 'qty', placeholder: '0', 'aria-label': `Aantal ${m.name} (${m.unit})` })]);
   const other = input('');
@@ -972,7 +1034,8 @@ function hoursDialog({ date = today, clientId, quoteId } = {}) {
   for (const el of [client, when]) el.addEventListener('change', showPlanned);
   showPlanned();
   dialog('Uren noteren', h('div', { class: 'stack' },
-    field('Klant', client), quoteField, field('Datum', when), planned, field('Gewerkte uren', hours), field('Omschrijving', desc),
+    field('Klant', client), quoteField, field('Datum', when), planned, field('Gewerkte uren', hours),
+    people ? [people.node, muted('De uren hierboven komen zo op de factuur, ook met meer personen.')] : null, field('Omschrijving', desc),
     catalogue.length ? h('h3', null, 'Materiaal (aantal)') : null,
     amounts.map(([m, el]) => h('div', { class: 'item' }, h('span', { class: 'grow' }, `${m.name} (${m.unit})`), el)),
     h('div', { class: 'two' }, field('Ander materiaal', other), field('Prijs excl. btw (€)', otherPrice))), [
@@ -996,6 +1059,7 @@ function hoursDialog({ date = today, clientId, quoteId } = {}) {
         }
         const added = L.loggedVisit({
           clientId: client.value, date: when.value, hours: worked, desc: desc.value.trim() || 'Tuinwerk', materials,
+          staff: people?.read() ?? [],
         });
         if (quotePick.value) L.linkQuote(state, added, quotePick.value);
         update(() => state.visits.push(added));
@@ -1110,6 +1174,7 @@ function taskDialog(clientId, task) {
   const end = input(task?.end || '', { type: 'date' });
   const hours = decimalInput(L.decStr(task?.hours ?? 1));
   const billing = billingFields(task || {}, clientId);
+  const people = staffPicker(task?.staff);
   const chosen = new Set(task?.months || [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   const preview = h('p', { class: 'preview' });
   const startLabel = h('span');
@@ -1149,7 +1214,7 @@ function taskDialog(clientId, task) {
   dialog(task ? 'Onderhoud bewerken' : 'Nieuw terugkerend onderhoud', h('div', { class: 'stack' },
     field('Omschrijving', desc), field('Hoe vaak?', freq), field(startLabel, start),
     field('Einddatum (optioneel)', end, 'Leeg laten: het onderhoud loopt door.'), skippedNote, season, preview,
-    field('Geschatte uren per beurt', hours), billing.nodes,
+    field('Geschatte uren per beurt', hours), people?.node, billing.nodes,
     task ? muted('Wijzigingen gelden voor toekomstige beurten die je nog niet verplaatst, ingevuld of verwijderd hebt.') : null), [
     {
       label: 'Bewaren', cls: 'btn primary', run() {
@@ -1161,8 +1226,11 @@ function taskDialog(clientId, task) {
           desc: desc.value.trim(), freq: freq.value, start: start.value, end: end.value, months: activeMonths(),
           hours: readHours(hours), ...billing.read(),
         };
+        const staff = people?.read() ?? [];
+        if (people && (task || staff.length)) data.staff = staff;
         update(() => {
           if (task) {
+            if (data.staff) L.followTaskStaff(state, task, staff, today);
             Object.assign(task, data);
             L.regenerateTask(state, task.id, today);
           } else {
@@ -1237,6 +1305,7 @@ function viewClient(id) {
           tasks.map((t) => card(
             h('strong', null, t.desc),
             h('span', { class: 'muted' }, freqText(t)),
+            who(t),
             h('span', { class: 'muted' }, t.end ? `${monthsText(t)} · tot en met ${L.fmtDayYear(t.end)}` : monthsText(t)),
             h('div', { class: 'row' },
               btn('Bewerken', () => taskDialog(id, t)),
@@ -1251,9 +1320,72 @@ function viewClient(id) {
         ],
       state.quotes.some((q) => q.clientId === id) ? [h('h2', null, 'Offertes'), state.quotes.filter((q) => q.clientId === id).reverse().map(quoteCard)] : null,
       upcoming.length ? [h('h2', null, 'Gepland'), upcoming.map(visitCard)] : null,
-      done.length ? [h('h2', null, 'Laatst afgewerkt'), done.map((v) => h('a', { class: 'card', href: `#bon/${v.id}` }, h('strong', null, L.fmtDayYear(v.date)), h('span', { class: 'muted' }, v.desc)))] : null,
+      done.length ? [h('h2', null, 'Laatst afgewerkt'), done.map((v) => h('a', { class: 'card', href: `#bon/${v.id}` }, h('strong', null, L.fmtDayYear(v.date)), h('span', { class: 'muted' }, v.desc), who(v)))] : null,
       client.archived ? null : btn(state.invoices.some((i) => i.client.id === id) ? 'Klant archiveren' : 'Klant verwijderen', () => deleteClient(client), 'btn danger'),
       ]),
+    ],
+  };
+}
+
+/* ---------- Personeel ---------- */
+
+function staffDialog(person) {
+  const name = input(person?.name);
+  const phone = input(person?.phone, { type: 'tel' });
+  const used = new Set(L.listedStaff(state).map((p) => p.color));
+  let color = person?.color || (L.STAFF_COLORS.find(([c]) => !used.has(c)) || L.STAFF_COLORS[0])[0];
+  const swatches = L.STAFF_COLORS.map(([value, label]) => btn([dot({ color: value }), label], () => {
+    color = value;
+    swatches.forEach((b, i) => b.setAttribute('aria-pressed', String(L.STAFF_COLORS[i][0] === color)));
+  }, 'status-chip person', { 'aria-pressed': String(value === color) }));
+  const takeOff = 'Deze persoon verdwijnt uit het terugkerend onderhoud en de geplande klussen. Op afgewerkte werkbonnen blijft de naam staan.';
+  let open;
+  const extra = !person ? null : h('div', { class: 'row' },
+    person.active
+      ? btn('Op inactief zetten', () => { open.close(); confirmDialog(`${person.name} op inactief?`, takeOff, 'Op inactief zetten', () => update(() => { L.unassignStaff(state, person.id); person.active = false; })); })
+      : btn('Terug actief maken', () => { open.close(); update(() => { person.active = true; }); }),
+    btn('Verwijderen', () => { open.close(); confirmDialog(`${person.name} verwijderen?`, takeOff, 'Verwijderen', () => update(() => L.removeStaff(state, person.id)), true); }, 'btn danger'));
+  open = dialog(person ? 'Medewerker bewerken' : 'Nieuwe medewerker', h('div', { class: 'stack' },
+    field('Naam', name), field('Telefoon (optioneel)', phone),
+    h('span', { class: 'label' }, 'Kleur in de planning'), h('div', { class: 'status-bar', role: 'group', 'aria-label': 'Kleur' }, swatches), extra), [
+    {
+      label: 'Bewaren', cls: 'btn primary', run() {
+        const data = { name: name.value.trim(), phone: phone.value.trim(), color };
+        if (!data.name) throw new Error('Vul een naam in.');
+        update(() => {
+          if (person) Object.assign(person, data);
+          else state.staff.push({ id: L.newId('p'), ...data, active: true, removed: false });
+          state.settings.welcomed = true;
+        });
+      },
+    },
+    { label: 'Annuleren' },
+  ]);
+}
+
+function viewStaff() {
+  ensureVisits(today);
+  const people = L.listedStaff(state);
+  const active = people.filter((p) => p.active);
+  const whereToday = (p) => liveVisits().filter((v) => v.date === today && v.staff?.includes(p.id)).sort(byName)
+    .map((v) => clientName(v.clientId)).join(', ');
+  const personCard = (p) => card(
+    h('strong', { class: 'who' }, h('span', null, dot(p), p.name)),
+    p.phone ? h('span', { class: 'muted' }, p.phone) : null,
+    p.active ? h('span', { class: 'muted' }, whereToday(p) ? `Vandaag: ${whereToday(p)}` : 'Vandaag niets gepland') : null,
+    h('div', { class: 'row person-actions' },
+      p.phone ? h('a', { class: 'btn', href: telHref(p.phone) }, 'Bellen') : null,
+      p.active ? btn('Planning', () => { planStaff = p.id; go('planning'); }) : null,
+      btn('Bewerken', () => staffDialog(p))));
+  const inactive = people.filter((p) => !p.active);
+  return {
+    title: 'Personeel',
+    kicker: `${active.length} actief`,
+    nodes: [
+      btn('+ Nieuwe medewerker', () => staffDialog(null), 'btn primary'),
+      people.length ? null : muted('Werk je met anderen? Voeg ze hier toe en duid bij een klus aan wie ze doet. Werk je alleen, dan mag deze lijst leeg blijven.'),
+      h('div', { class: 'cards' }, active.map(personCard)),
+      inactive.length ? [h('h2', null, 'Inactief'), h('div', { class: 'cards' }, inactive.map(personCard))] : null,
     ],
   };
 }
@@ -1406,6 +1538,12 @@ function viewWorkOrder(id) {
       h('span', { class: 'big' }, `${L.decStr(v.minutes / 60)} u`),
       locked ? null : btn('+', () => change(() => { v.minutes += 15; }), 'btn step', { 'aria-label': 'Kwartier meer' })));
 
+  const crewPicker = locked ? null : staffPicker(v.staff, (ids) => change(() => { v.staff = ids; }));
+  const crew = locked
+    ? (L.staffOn(state, v).length ? card(h('h2', null, 'Uitgevoerd door'), who(v)) : null)
+    : crewPicker && card(crewPicker.node, v.staff?.length > 1
+      ? muted('De gewerkte tijd hierboven komt zo op de factuur; de app telt ze niet dubbel voor twee personen.') : null);
+
   const newCheck = input('', { 'aria-label': 'Nieuw punt', placeholder: 'Nieuw punt' });
   const addCheck = () => {
     if (newCheck.value.trim()) change(() => v.checklist.push({ text: newCheck.value.trim(), done: false }));
@@ -1534,7 +1672,7 @@ function viewWorkOrder(id) {
         h('a', { class: 'btn', href: `#klant/${client.id}` }, 'Klantfiche'),
         client.phone ? h('a', { class: 'btn', href: telHref(client.phone) }, 'Bellen') : null) : null,
       locked ? null : btn('Klus bewerken', () => jobDialog({ visit: v })),
-      time, checks, materials,
+      time, crew, checks, materials,
       ], [
       card(h('h2', null, "Foto's"), photoBlock('before', 'Voor'), photoBlock('after', 'Na')),
       card(field('Opmerkingen', remarks), locked ? null : field('Uitgevoerd op', workDate, `Gepland op ${L.fmtDayYear(v.date)}.`)),
@@ -1700,7 +1838,7 @@ function visitRow(v) {
     clientId: v.clientId,
     href: `bon/${v.id}`,
     title: clientName(v.clientId),
-    sub: sentence(L.fmtDayYear(v.date), v.desc),
+    sub: sentence(L.fmtDayYear(v.date), v.desc, whoText(v)),
     amount,
     badges: status,
     links: [

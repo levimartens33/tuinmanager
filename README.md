@@ -10,6 +10,13 @@ Op een breed scherm (vanaf 900 px) krijg je een desktopweergave; telefoon en com
 - **Planning** toont een dag, week of maand; je keuze wordt op dit toestel onthouden. Op een breed scherm versleep je een klus naar een andere dag.
 - Per klant kan je bij "Bewerken" een eigen uurtarief en eigen materiaalprijzen instellen. Leeg = de standaardprijs. Een prijs op de afspraak of klus zelf gaat voor. Definitieve facturen veranderen nooit.
 
+## Personeel
+
+- Onder **Personeel** zet je de mensen met wie je werkt: naam, telefoon (optioneel) en een kleur. Werk je alleen, laat de lijst leeg; dan verandert er niets.
+- Bij een klus, terugkerend onderhoud, werkbon of bij uren noteren duid je aan wie het doet. In de planning filter je op persoon.
+- Wie erop staat, verandert niets aan uren of bedragen: de gewerkte tijd komt zoals je ze invult op de factuur.
+- Zet je iemand op inactief of verwijder je die, dan verdwijnt die uit de geplande klussen. Op afgewerkte werkbonnen blijft de naam staan.
+
 ## Materiaal
 
 De tab **Materiaal** bevat een standaardlijst met gewone eenheden, zonder prijzen. Vul je eigen prijs in; pas dan kan je het materiaal kiezen bij uren noteren en op werkbonnen.
