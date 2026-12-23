@@ -1913,6 +1913,7 @@ function viewWorkOrders() {
   // Work for an offerte shows as soon as it is planned, so the link is visible.
   const todo = liveVisits().filter((v) => v.status === 'open' && (v.date <= today || state.timer?.visitId === v.id || v.quoteId))
     .sort((a, b) => a.date.localeCompare(b.date) || byName(a, b));
+  const billable = L.billableVisits(state);
   const closed = liveVisits().filter((v) => v.status === 'done' && !L.isBillable(state, v))
     .sort((a, b) => b.date.localeCompare(a.date));
   return {
@@ -1922,8 +1923,9 @@ function viewWorkOrders() {
       create: btn('+ Werkbon', () => newWorkorder({ clientId: followClient || undefined }), 'btn primary'),
       empty: 'Nog geen werkbonnen. Latere werkbonnen staan bij Planning.',
       groups: [
-        // Finished work that still has to be invoiced comes first.
-        { key: 'open', title: 'Open', rows: [...L.billableVisits(state), ...todo].map(visitRow) },
+        { key: 'open', title: 'Nog niet volledig uitgevoerd', short: 'Uit te voeren', rows: todo.map(visitRow) },
+        { key: 'done', title: 'Uitgevoerd', rows: billable.filter((v) => !partlyBilled(v)).map(visitRow) },
+        { key: 'partial', title: 'Deels gefactureerd', rows: billable.filter(partlyBilled).map(visitRow) },
         { key: 'closed', title: 'Afgesloten', rows: closed.map(visitRow), done: true },
       ],
     }),
