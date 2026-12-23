@@ -708,7 +708,7 @@ function dayView() {
     nodes: [
       running && running.date !== today && isToday ? h('a', { class: 'note', href: `#bon/${running.id}` }, `De klok loopt nog bij ${clientName(running.clientId)}.`) : null,
       isToday ? rainPanel() : null,
-      h('section', { class: 'agenda' },
+      h('section', { class: isToday ? 'agenda today' : 'agenda' },
         h('div', { class: 'agenda-head' },
           h('h2', null, isToday ? 'Vandaag' : L.DAY_LONG[L.weekday(planDate)]),
           visits.length ? h('span', { class: hours > 8 ? 'load full' : 'load' }, `${countText(visits.length)} · ${L.decStr(hours)} u`) : null),
