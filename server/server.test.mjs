@@ -4,8 +4,8 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as L from '../logic.js';
-import { applyRemote, clone, localChanges, toRecords } from '../sync-core.js';
-import { createApp, openStore, setUser } from './server.mjs';
+import { applyRemote, clone, localChanges, toRecords, writeRecord } from '../sync-core.js';
+import { createApp, importBackup, invoice, openStore, setUser, sync } from './server.mjs';
 
 const today = '2026-12-22';
 
@@ -285,6 +285,32 @@ test('offertes reach the other device, the server invoices them, and an old app 
     assert.equal(a.state.quotes[0].invoiceId, made.id);
     const again = await call('POST', 'invoices', token, { requestId: 'r-twice', draft: L.makeQuoteDraft(b.state, quote.id, [], today) });
     assert.equal(again.status, 409);
+  } finally {
+    server.close();
+  }
+});
+
+test('a werkbon billed in parts by one device leaves the rest for the other, never twice', async () => {
+  const db = openStore(mkdtempSync(join(tmpdir(), 'tuin-')));
+  const server = createApp(db);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const state = L.defaultState();
+    state.clients.push({ id: 'c1', name: 'Klant', contact: '', street: '', zip: '', city: '', vat: '' });
+    state.visits.push(L.loggedVisit({ clientId: 'c1', date: '2027-04-05', hours: 3, desc: 'Snoeien' }));
+    const id = state.visits[0].id;
+    importBackup(db, JSON.parse(JSON.stringify({ app: 'tuinplanner', version: 1, state, photos: {} })));
+    const draft = L.makeDraft(state, 'c1', [id], '2027-04-06');
+    const stale = L.makeDraft(state, 'c1', [id], '2027-04-06');
+    draft.lines[0].qty = '1';
+    invoice(db, { requestId: 'r1', draft });
+    assert.throws(() => invoice(db, { requestId: 'r2', draft: stale }), /niet meer beschikbaar/);
+    const other = L.normalizeState(state);
+    for (const { key, data } of sync(db, {}).records) writeRecord(other, key, data);
+    assert.deepEqual(other.invoices[0].billed, [{ visitId: id, part: 'work', qty: 1 }]);
+    assert.equal(L.openParts(other, other.visits[0])[0].qty, 2);
+    invoice(db, { requestId: 'r3', draft: L.makeDraft(other, 'c1', [id], '2027-04-07') });
+    assert.throws(() => invoice(db, { requestId: 'r4', draft: L.makeDraft(other, 'c1', [id], '2027-04-07') }), /niet meer beschikbaar/);
   } finally {
     server.close();
   }
