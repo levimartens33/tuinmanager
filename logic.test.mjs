@@ -363,6 +363,53 @@ test('editing without a change, or a finished visit, does nothing', () => {
   assert.equal(v.desc, 'Maaien');
 });
 
+test('standard materials come once, without price and without doubling existing ones', () => {
+  const s = L.defaultState();
+  s.settings.materials = [{ id: 'm1', name: 'boomschors ', unit: 'zak', priceCents: 800 }];
+  assert.equal(L.addStandardMaterials(s), true);
+  assert.equal(s.settings.materials.filter((m) => /boomschors/i.test(m.name)).length, 1);
+  assert.equal(s.settings.materials[0].priceCents, 800);
+  assert.equal(s.settings.materials.find((m) => m.id === 'std-grind').priceCents, null);
+  assert.deepEqual(L.pricedMaterials(s).map((m) => m.id), ['m1']);
+  s.settings.materials = s.settings.materials.filter((m) => m.id !== 'std-grind');
+  const reloaded = L.normalizeState(JSON.parse(JSON.stringify(s)));
+  assert.equal(L.addStandardMaterials(reloaded), false);
+  assert.ok(!reloaded.settings.materials.some((m) => m.id === 'std-grind'));
+});
+
+test('example data prices the standard materials instead of doubling them', () => {
+  const s = L.defaultState();
+  L.addStandardMaterials(s);
+  const count = s.settings.materials.length;
+  L.addExampleData(s, '2027-04-02');
+  assert.equal(s.settings.materials.length, count);
+  assert.equal(L.pricedMaterials(s).length, 3);
+});
+
+test('an approved offerte becomes one invoice and its werkbonnen are not billed again', () => {
+  const s = L.defaultState();
+  L.addExampleData(s, '2027-04-02');
+  const clientId = s.clients[0].id;
+  const visit = L.loggedVisit({ clientId, date: '2027-04-02', hours: 3, desc: 'Terras' });
+  s.visits.push(visit);
+  const quote = L.newQuote(s, { clientId, title: 'Terras', today: '2027-03-01' });
+  assert.equal(quote.number, 'OFF-2027-001');
+  quote.lines.push({ id: 'l1', desc: 'Aanleg terras', qty: '1', unit: 'stuk', price: '500' });
+  s.quotes.push(quote);
+  assert.equal(L.quoteStatusKey(s, quote, '2027-04-02'), 'expired');
+  assert.equal(L.quoteText(s, quote).payment, null);
+  assert.throws(() => L.finaliseInvoice(s, L.makeQuoteDraft(s, quote.id, [visit.id], '2027-04-02')), /offerte/);
+  quote.status = 'accepted';
+  const counters = JSON.stringify(s.settings.counters);
+  const inv = L.finaliseInvoice(s, L.makeQuoteDraft(s, quote.id, [visit.id], '2027-04-02'));
+  assert.equal(inv.lines.length, 1);
+  assert.equal(inv.quoteNumber, 'OFF-2027-001');
+  assert.equal(L.isBillable(s, visit), false);
+  assert.equal(L.billableQuotes(s).length, 0);
+  assert.equal(JSON.stringify(s.settings.counters), counters);
+  assert.equal(L.newQuote(s, { clientId, title: '', today: '2027-05-01' }).number, 'OFF-2027-002');
+});
+
 test('hours noted afterwards are billed at the client rate, together with the material', () => {
   const s = stateWithTask('2027-04-05');
   s.clients[0].rateCents = 5000;

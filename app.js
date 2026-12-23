@@ -160,6 +160,7 @@ function persist() {
 async function reload() {
   const stored = await db.load();
   state = stored ? L.normalizeState(stored) : L.defaultState();
+  ensureMaterials();
   render();
 }
 
@@ -179,6 +180,10 @@ const liveVisits = () => state.visits.filter((v) => v.status !== 'deleted');
 const byName = (a, b) => clientName(a.clientId).localeCompare(clientName(b.clientId), 'nl');
 const address = (c) => [c.street, [c.zip, c.city].filter(Boolean).join(' ')].filter(Boolean).join(', ');
 const telHref = (phone) => `tel:${phone.replace(/[^\d+]/g, '')}`;
+
+function ensureMaterials() {
+  if (L.addStandardMaterials(state)) persist();
+}
 
 function ensureVisits(until) {
   if (L.generateVisits(state, today, until)) persist();
@@ -206,7 +211,7 @@ function render() {
   const route = `${view}/${id || ''}`;
   const views = {
     planning: viewPlanning, klanten: viewClients, klant: viewClient, bon: viewWorkOrder,
-    facturen: viewInvoices, concept: viewDraft, factuur: viewInvoice, instellingen: viewSettings,
+    materiaal: viewMaterials, offertes: viewQuotes, offerte: viewQuote, offertebewerk: viewQuoteEdit, facturen: viewInvoices, concept: viewDraft, factuur: viewInvoice, instellingen: viewSettings,
   };
   const scroll = route === lastRoute ? $main.scrollTop : 0;
   const page = (views[view] || viewPlanning)(id);
@@ -217,12 +222,12 @@ function render() {
   renderBrand();
   $main.scrollTop = scroll;
   lastRoute = route;
-  const tab = { klant: 'klanten', bon: 'planning', concept: 'facturen', factuur: 'facturen' }[view] || (views[view] ? view : 'planning');
-  for (const a of document.querySelectorAll('nav a')) {
+  const tab = { klant: 'klanten', bon: 'planning', concept: 'facturen', factuur: 'facturen', offerte: 'offertes', offertebewerk: 'offertes' }[view] || (views[view] ? view : 'planning');
+  for (const a of document.querySelectorAll('[data-tab]')) {
     if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
-  document.title = view === 'factuur' && page.docTitle ? page.docTitle : 'Tuinmanager';
+  document.title = (view === 'factuur' || view === 'offerte') && page.docTitle ? page.docTitle : 'Tuinmanager';
 }
 
 /** Company name and logo above the desktop sidebar. */
@@ -679,7 +684,7 @@ function hoursDialog({ date = today, clientId } = {}) {
   const when = input(date > today ? today : date, { type: 'date', max: today });
   const hours = decimalInput('', { placeholder: 'bv. 3,5' });
   const desc = input('Tuinwerk');
-  const catalogue = state.settings.materials;
+  const catalogue = L.pricedMaterials(state);
   const amounts = catalogue.map((m) => [m, decimalInput('', { class: 'qty', placeholder: '0', 'aria-label': `Aantal ${m.name} (${m.unit})` })]);
   const other = input('');
   const otherPrice = decimalInput('');
@@ -740,7 +745,7 @@ function clientDialog(client) {
   const notes = textarea(client?.notes);
   const priceInput = (own, standard) => decimalInput(own != null ? L.centsStr(own) : '', { placeholder: L.centsStr(standard) });
   const rate = priceInput(client?.rateCents, state.settings.rateCents);
-  const materials = state.settings.materials.map((m) => [m, priceInput(client?.materialPrices?.[m.id], m.priceCents)]);
+  const materials = L.pricedMaterials(state).map((m) => [m, priceInput(client?.materialPrices?.[m.id], m.priceCents)]);
   // Empty means: use the default.
   const readPrice = (el, label) => {
     if (!el.value.trim()) return null;
@@ -901,7 +906,7 @@ function deleteClient(client) {
   const invoiced = state.invoices.some((i) => i.client.id === client.id);
   const message = invoiced
     ? `${client.name} heeft facturen en wordt daarom gearchiveerd. Geplande beurten verdwijnen, facturen en werkbonnen blijven.`
-    : `${client.name} wordt verwijderd, samen met alle afspraken, werkbonnen en foto's. Dit kan niet ongedaan gemaakt worden.`;
+    : `${client.name} wordt verwijderd, samen met alle afspraken, werkbonnen, offertes en foto's. Dit kan niet ongedaan gemaakt worden.`;
   confirmDialog(invoiced ? 'Klant archiveren?' : 'Klant verwijderen?', message, invoiced ? 'Archiveren' : 'Verwijderen', async () => {
     const mine = state.visits.filter((v) => v.clientId === client.id);
     const gone = mine.filter((v) => !invoiced || (v.status === 'open' && !L.hasWork(v)));
@@ -914,6 +919,7 @@ function deleteClient(client) {
     else {
       state.clients = state.clients.filter((c) => c.id !== client.id);
       state.tasks = state.tasks.filter((t) => t.clientId !== client.id);
+      state.quotes = state.quotes.filter((q) => q.clientId !== client.id);
     }
     if (await persist()) await db.deletePhotos(photos);
     go('klanten');
@@ -967,7 +973,9 @@ function viewClient(id) {
           btn('+ Onderhoud toevoegen', () => taskDialog(id, null), 'btn primary'),
           btn('+ Eenmalige klus', () => jobDialog({ date: today, clientId: id })),
           btn('+ Uren noteren', () => hoursDialog({ clientId: id })),
+          btn('+ Offerte', () => quoteDialog(id)),
         ],
+      state.quotes.some((q) => q.clientId === id) ? [h('h2', null, 'Offertes'), state.quotes.filter((q) => q.clientId === id).reverse().map(quoteCard)] : null,
       upcoming.length ? [h('h2', null, 'Gepland'), upcoming.map(visitCard)] : null,
       done.length ? [h('h2', null, 'Laatst afgewerkt'), done.map((v) => h('a', { class: 'card', href: `#bon/${v.id}` }, h('strong', null, L.fmtDayYear(v.date)), h('span', { class: 'muted' }, v.desc)))] : null,
       client.archived ? null : btn(state.invoices.some((i) => i.client.id === id) ? 'Klant archiveren' : 'Klant verwijderen', () => deleteClient(client), 'btn danger'),
@@ -1046,9 +1054,9 @@ function elapsedText() {
   return `Stop · ${Math.floor(secs / 3600)}:${two(Math.floor(secs / 60) % 60)}:${two(secs % 60)}`;
 }
 
-function startDraft(clientId, visitIds) {
+function startDraft(clientId, visitIds, quoteId) {
   const make = () => {
-    state.draft = L.makeDraft(state, clientId, visitIds, today);
+    state.draft = quoteId ? L.makeQuoteDraft(state, quoteId, visitIds, today) : L.makeDraft(state, clientId, visitIds, today);
     billSelection = new Set();
     persist();
     go('concept');
@@ -1127,7 +1135,7 @@ function viewWorkOrder(id) {
     if (same) same.qty += m.qty;
     else v.materials.push(m);
   });
-  const catalogue = state.settings.materials;
+  const catalogue = L.pricedMaterials(state);
   const priceFor = (m) => L.materialPrice(state, v.clientId, m);
   const picker = select(catalogue.map((m) => [m.id, `${m.name} · ${L.euro(priceFor(m))} per ${m.unit}`]), catalogue[0]?.id, { 'aria-label': 'Materiaal uit de lijst' });
   const freeLine = () => {
@@ -1171,7 +1179,7 @@ function viewWorkOrder(id) {
           const m = catalogue.find((x) => x.id === picker.value);
           if (m) addMaterial({ name: m.name, unit: m.unit, priceCents: priceFor(m), qty: 1 });
         }))
-        : muted('Vaste materialen stel je in bij Instellingen.'),
+        : muted('Vul bij Materiaal een prijs in, dan kan je het hier kiezen.'),
       btn('+ Vrije lijn', freeLine),
     ]);
 
@@ -1214,6 +1222,10 @@ function viewWorkOrder(id) {
     kicker: `Werkbon · ${v.desc} · ${L.fmtDayYear(v.date)}`,
     nodes: [
       backLink('planning', 'Planning'),
+      muted('Werkbon: wat je echt gedaan hebt. Een prijs vooraf voorstellen doe je met een offerte.'),
+      v.invoiceId ? null : L.billableQuotes(state, v.clientId).map((q) => h('div', { class: 'note' },
+        h('span', null, `Goedgekeurde offerte ${q.number}${q.title ? ` (${q.title})` : ''}. Hoort dit werk daarbij, vink deze werkbon dan aan wanneer je de offerte factureert.`),
+        btn('Offerte bekijken', () => go(`offerte/${q.id}`)))),
       columns([
       client?.notes ? h('div', { class: 'note pre' }, client.notes) : null,
       client ? h('div', { class: 'row' },
@@ -1282,6 +1294,7 @@ function viewInvoices() {
     kicker: state.settings.proef ? 'Proefmodus: nog geen geldige facturen' : `Openstaand ${L.euro(open)}`,
     nodes: [
       state.draft ? h('a', { class: 'note', href: '#concept' }, `Concept voor ${clientName(state.draft.clientId)}: verder afwerken →`) : null,
+      L.billableQuotes(state).length ? [h('h2', null, 'Goedgekeurde offertes'), L.billableQuotes(state).map(quoteCard)] : null,
       h('h2', null, 'Te factureren werkbonnen'),
       groups.size ? h('div', { class: 'cards' }, [...groups].map(([clientId, visits]) => card(
         h('strong', null, clientName(clientId)),
@@ -1314,39 +1327,82 @@ function peppolWarning(vat) {
     'Deze klant heeft een btw-nummer. Sinds 2026 moeten facturen tussen btw-plichtige ondernemingen via Peppol verstuurd worden. Dat kan deze app niet: verstuur deze factuur via Odoo of andere Peppol-software.') : null;
 }
 
-function viewDraft() {
-  const draft = state.draft;
-  if (!draft) return notFound('facturen');
-  const client = clientById(draft.clientId);
+/** Line cards with live amounts and totals. `list()` is looked up again on every keystroke. */
+function lineEditor(list, vatMode) {
   const sums = h('div', { class: 'stack' });
   const amounts = [];
   const recalc = () => {
     const valid = [];
-    draft.lines.forEach((l, i) => {
+    list().forEach((l, i) => {
       const qty = L.parseDecimal(l.qty);
       const priceCents = L.parseCents(l.price);
       const ok = !Number.isNaN(qty) && !Number.isNaN(priceCents);
       if (ok) valid.push({ qty, priceCents });
       if (amounts[i]) amounts[i].textContent = ok ? L.euro(L.lineAmount(qty, priceCents)) : '–';
     });
-    const t = L.totals(valid, draft.vatMode);
+    const t = L.totals(valid, vatMode);
     sums.replaceChildren(
       h('div', { class: 'between' }, h('span', null, 'Subtotaal'), h('span', null, L.euro(t.subtotalCents))),
       h('div', { class: 'between' }, h('span', null, `Btw ${t.rate}%`), h('span', null, L.euro(t.vatCents))),
       h('div', { class: 'between total' }, h('span', null, 'Totaal'), h('span', null, L.euro(t.totalCents))));
   };
-  const bind = (obj, key) => ({ oninput: (e) => { obj[key] = e.target.value; persist(); recalc(); } });
-  const lines = draft.lines.map((l, i) => {
+  const bind = (i, key) => ({ oninput: (e) => { const l = list()[i]; if (l) l[key] = e.target.value; persist(); recalc(); } });
+  const cards = list().map((l, i) => {
     amounts[i] = h('strong', null);
     return card(
-      field('Omschrijving', input(l.desc, bind(l, 'desc'))),
+      field('Omschrijving', input(l.desc, bind(i, 'desc'))),
       h('div', { class: 'three' },
-        field('Aantal', decimalInput(l.qty, bind(l, 'qty'))),
-        field('Eenheid', input(l.unit, bind(l, 'unit'))),
-        field('Prijs excl. (€)', decimalInput(l.price, bind(l, 'price')))),
-      h('div', { class: 'between' }, amounts[i], btn('Lijn verwijderen', () => update(() => draft.lines.splice(i, 1)), 'btn link')));
+        field('Aantal', decimalInput(l.qty, bind(i, 'qty'))),
+        field('Eenheid', input(l.unit, bind(i, 'unit'))),
+        field('Prijs excl. (€)', decimalInput(l.price, bind(i, 'price')))),
+      h('div', { class: 'between' }, amounts[i], btn('Lijn verwijderen', () => update(() => list().splice(i, 1)), 'btn link')));
   });
   recalc();
+  return { cards, sums };
+}
+
+/** Adds hours, a material from the list or an empty line to a draft or an offerte. */
+function lineButtons(list, clientId) {
+  const add = (line) => update(() => {
+    // An untouched empty line makes way.
+    const lines = list();
+    if (lines.length === 1 && !lines[0].desc.trim() && !String(lines[0].price).trim()) lines.pop();
+    lines.push({ id: L.newId('l'), ...line });
+  });
+  const material = () => {
+    const catalogue = L.pricedMaterials(state);
+    if (!catalogue.length) {
+      toast('Vul eerst bij Materiaal een prijs in.');
+      return;
+    }
+    const picker = select(catalogue.map((m) => [m.id, `${m.name} · ${L.euro(L.materialPrice(state, clientId, m))} per ${m.unit}`]), catalogue[0].id);
+    const qty = decimalInput('1');
+    dialog('Materiaal toevoegen', h('div', { class: 'stack' }, field('Materiaal', picker), field('Aantal', qty)), [
+      {
+        label: 'Toevoegen', cls: 'btn primary', run() {
+          const m = catalogue.find((x) => x.id === picker.value);
+          const n = L.parseDecimal(qty.value);
+          if (!(n > 0)) throw new Error('Vul een aantal in.');
+          add({ desc: m.name, qty: L.decStr(n), unit: m.unit, price: L.centsStr(L.materialPrice(state, clientId, m)) });
+        },
+      },
+      { label: 'Annuleren' },
+    ]);
+  };
+  return h('div', { class: 'row add-lines' },
+    btn('+ Materiaal', material),
+    btn('+ Werkuren', () => add({ desc: 'Werkuren', qty: '1', unit: 'uur', price: L.centsStr(L.clientRate(state, clientId)) })),
+    btn('+ Vrije lijn', () => add({ desc: '', qty: '1', unit: 'stuk', price: '' })));
+}
+
+function viewDraft() {
+  const draft = state.draft;
+  if (!draft) return notFound('facturen');
+  const client = clientById(draft.clientId);
+  const { cards: lines, sums } = lineEditor(() => draft.lines, draft.vatMode);
+  const bind = (obj, key) => ({ oninput: (e) => { obj[key] = e.target.value; persist(); } });
+  const quote = state.quotes.find((q) => q.id === draft.quoteId);
+  const other = quote ? [] : L.billableQuotes(state, draft.clientId);
   const due = input(draft.dueDate, { type: 'date', onchange: (e) => { draft.dueDate = e.target.value; draft.dueEdited = true; persist(); } });
   const date = input(draft.date, {
     type: 'date',
@@ -1379,6 +1435,10 @@ function viewDraft() {
       backLink('facturen', 'Facturen'),
       state.settings.proef ? h('div', { class: 'note' }, 'Proefmodus: deze factuur krijgt het stempel PROEF en is niet geldig.') : null,
       peppolWarning(client?.vat),
+      quote ? h('div', { class: 'note' }, `Volgens offerte ${quote.number}. De lijnen en prijzen komen uit de offerte; voeg alleen extra werk toe.${draft.visitIds.length ? ` ${draft.visitIds.length === 1 ? '1 werkbon valt' : `${draft.visitIds.length} werkbonnen vallen`} hieronder en ${draft.visitIds.length === 1 ? 'wordt' : 'worden'} niet apart aangerekend.` : ''}`) : null,
+      other.map((q) => h('div', { class: 'note warn' },
+        h('span', null, `Deze klant heeft een goedgekeurde offerte (${q.number}${q.title ? `, ${q.title}` : ''}). Zit dit werk daarin, factureer dan de offerte en niet de werkbonnen, anders betaalt de klant dubbel.`),
+        btn('Offerte bekijken', () => go(`offerte/${q.id}`)))),
       columns([
       card(
         field('Factuurdatum', date),
@@ -1386,7 +1446,7 @@ function viewDraft() {
         draft.visitIds.length ? null : field('Datum van het werk (optioneel)', input(draft.workDate, { type: 'date', ...bind(draft, 'workDate') })),
         field('Btw', select(L.VAT_MODES, draft.vatMode, { onchange: (e) => update(() => { draft.vatMode = e.target.value; }) }))),
       lines,
-      btn('+ Lijn toevoegen', () => update(() => draft.lines.push({ desc: '', qty: '1', unit: 'stuk', price: '' }))),
+      lineButtons(() => draft.lines, draft.clientId),
       ], [
       card(sums),
       btn('Factuur definitief maken', finalise, 'btn primary big-action'),
@@ -1400,9 +1460,8 @@ function viewDraft() {
   };
 }
 
-function invoiceSheet(inv) {
-  const doc = L.invoiceText(inv);
-  const logoId = inv.company.logoId;
+/** The printable page of an invoice or offerte. */
+function paper(doc, logoId) {
   const lines = (items) => items.map((x) => h('div', null, x));
   const row = (label, value, cls = '') => h('div', { class: `between ${cls}` }, h('span', null, label), h('span', null, value));
   return h('article', { class: 'a4' },
@@ -1411,15 +1470,17 @@ function invoiceSheet(inv) {
       h('div', null, logoId ? storedImage(logoId, `Logo ${doc.company.name}`) : null),
       h('div', { class: 'supplier' }, h('strong', null, doc.company.name), lines(doc.company.lines))),
     h('div', { class: 'inv-meta' },
-      h('div', null, h('h2', null, 'Factuur'), doc.meta.map(([label, value]) => row(label, value))),
+      h('div', null, h('h2', null, doc.heading), doc.meta.map(([label, value]) => row(label, value))),
       h('div', { class: 'customer' }, h('strong', null, doc.customer.name), lines(doc.customer.lines))),
+    doc.subject ? h('h2', null, doc.subject) : null,
     h('table', null,
       h('thead', null, h('tr', null, doc.head.map((t) => h('th', { scope: 'col' }, t)))),
       h('tbody', null, doc.rows.map((cells) => h('tr', null, cells.map((c) => h('td', null, c)))))),
     h('div', { class: 'inv-totals' },
       doc.totals.map(([label, value], i) => row(label, value, i === doc.totals.length - 1 ? 'total' : ''))),
     doc.vatText ? h('p', null, doc.vatText) : null,
-    h('p', null, doc.payment.before, h('strong', null, doc.payment.ogm), '.'),
+    doc.payment ? h('p', null, doc.payment.before, h('strong', null, doc.payment.ogm), '.')
+      : [doc.closing.map((x) => h('p', null, x)), h('div', { class: 'sign' })],
     doc.footer ? h('p', { class: 'pre footer' }, doc.footer) : null);
 }
 
@@ -1441,10 +1502,10 @@ async function logoJpeg(id) {
   return { bytes: Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), width: canvas.width, height: canvas.height };
 }
 
-async function invoiceFile(inv) {
-  // A broken logo must not keep the invoice from being sent.
-  const logo = inv.company.logoId ? await logoJpeg(inv.company.logoId).catch(() => null) : null;
-  return new File([invoicePdf(L.invoiceText(inv), logo)], `Factuur-${inv.number}.pdf`, { type: 'application/pdf' });
+async function pdfFile(doc, logoId) {
+  // A broken logo must not keep the document from being sent.
+  const logo = logoId ? await logoJpeg(logoId).catch(() => null) : null;
+  return new File([invoicePdf(doc, logo)], `${doc.title.replace(' ', '-')}.pdf`, { type: 'application/pdf' });
 }
 
 function downloadFile(file) {
@@ -1457,10 +1518,10 @@ function downloadFile(file) {
 }
 
 /**
- * Share and save buttons for one invoice. The file is made beforehand, because a phone only lets
+ * Share and save buttons for one invoice or offerte. The file is made beforehand, because a phone only lets
  * the app share right after a tap.
  */
-function pdfActions(inv) {
+function pdfActions(doc, logoId) {
   let file = null;
   const share = btn('Delen via WhatsApp of mail', () => {
     navigator.share({ files: [file] }).catch((err) => {
@@ -1469,7 +1530,7 @@ function pdfActions(inv) {
   }, 'btn primary', { disabled: true });
   const save = btn('Pdf bewaren', () => downloadFile(file), 'btn', { disabled: true });
   const hint = h('p', { class: 'muted', hidden: true });
-  invoiceFile(inv).then((made) => {
+  pdfFile(doc, logoId).then((made) => {
     file = made;
     save.disabled = false;
     if (navigator.canShare?.({ files: [file] })) share.disabled = false;
@@ -1499,10 +1560,163 @@ function viewInvoice(id) {
       backLink('facturen', 'Facturen'),
       peppolWarning(inv.client.vat),
       h('div', { class: 'stack no-print' },
-        pdfActions(inv),
+        pdfActions(L.invoiceText(inv), inv.company.logoId),
         btn(inv.paid ? 'Toch niet betaald' : 'Markeer als betaald', () => update(() => { inv.paid = inv.paid ? null : today; })),
         inv.paid ? muted(`Betaald gemarkeerd op ${L.fmtDate(inv.paid)}.`) : null),
-      invoiceSheet(inv),
+      paper(L.invoiceText(inv), inv.company.logoId),
+    ],
+  };
+}
+
+/* ---------- Offertes ---------- */
+
+const QUOTE_BADGES = { open: ['Wacht op akkoord'], expired: ['Verlopen', 'warn'], accepted: ['Goedgekeurd', 'ok'], invoiced: ['Gefactureerd', 'ok'], declined: ['Niet doorgegaan'] };
+const quoteStatus = (q) => badge(...QUOTE_BADGES[L.quoteStatusKey(state, q, today)]);
+
+function quoteTotal(q) {
+  try {
+    return L.euro(L.totals(L.parseLines(q.lines), q.vatMode).totalCents);
+  } catch {
+    return 'nog niet volledig';
+  }
+}
+
+function quoteCard(q) {
+  return h('a', { class: 'card', href: `#offerte/${q.id}` },
+    h('span', { class: 'between' }, h('strong', null, q.title || q.number), quoteStatus(q)),
+    h('span', null, clientName(q.clientId)),
+    h('span', { class: 'muted' }, `${q.number} · ${L.fmtDate(q.date)} · ${quoteTotal(q)}`));
+}
+
+function quoteDialog(clientId) {
+  const clients = activeClients();
+  if (!clients.length) { toast('Voeg eerst een klant toe.'); go('klanten'); return; }
+  const client = select([['', 'Kies een klant'], ...clients.map((c) => [c.id, c.name])], clientId || (clients.length === 1 ? clients[0].id : ''));
+  const title = input('', { placeholder: 'bv. Aanleg terras' });
+  dialog('Nieuwe offerte', h('div', { class: 'stack' },
+    muted('Een prijsvoorstel vóór je aan het werk begint.'), field('Klant', client), field('Waarvoor?', title)), [
+    {
+      label: 'Verder', cls: 'btn primary', run() {
+        if (!clientById(client.value)) throw new Error('Kies een klant.');
+        const quote = L.newQuote(state, { clientId: client.value, title: title.value.trim(), today });
+        state.quotes.push(quote);
+        persist();
+        go(`offertebewerk/${quote.id}`);
+      },
+    },
+    { label: 'Annuleren' },
+  ]);
+}
+
+function viewQuotes() {
+  const all = [...state.quotes].reverse();
+  const group = (title, keys) => {
+    const found = all.filter((q) => keys.includes(L.quoteStatusKey(state, q, today)));
+    return found.length ? [h('h2', null, title), h('div', { class: 'cards' }, found.map(quoteCard))] : null;
+  };
+  return {
+    title: 'Offertes',
+    kicker: 'Prijsvoorstel vóór het werk',
+    nodes: [
+      h('div', { class: 'note explain' },
+        h('p', null, h('strong', null, 'Offerte'), ': vóór het werk. Wat je denkt te doen en wat het zal kosten. De klant zegt ja of nee.'),
+        h('p', null, h('strong', null, 'Werkbon'), ': tijdens of na het werk. Wat je echt deed: uren, materiaal, foto\'s. Die vind je bij Planning.'),
+        h('p', { class: 'muted' }, 'Offerte → klant akkoord → werk uitvoeren → factuur')),
+      btn('+ Nieuwe offerte', () => quoteDialog(), 'btn primary'),
+      group('Wacht op akkoord', ['open', 'expired']),
+      group('Goedgekeurd, nog te factureren', ['accepted']),
+      group('Afgehandeld', ['invoiced', 'declined']),
+      all.length ? null : muted('Nog geen offertes.'),
+    ],
+  };
+}
+
+function viewQuoteEdit(id) {
+  const quote = state.quotes.find((q) => q.id === id);
+  if (!quote || quote.status !== 'open') return notFound('offertes');
+  const current = () => state.quotes.find((q) => q.id === id);
+  const { cards, sums } = lineEditor(() => current().lines, quote.vatMode);
+  const set = (key) => ({ oninput: (e) => { current()[key] = e.target.value; persist(); } });
+  return {
+    title: 'Offerte opstellen',
+    kicker: `${quote.number} · ${clientName(quote.clientId)}`,
+    nodes: [
+      backLink('offertes', 'Offertes'),
+      columns([
+        card(
+          field('Waarvoor?', input(quote.title, set('title'))),
+          h('div', { class: 'two even' },
+            field('Datum', input(quote.date, { type: 'date', ...set('date') })),
+            field('Geldig tot', input(quote.validUntil, { type: 'date', ...set('validUntil') }))),
+          field('Btw', select(L.VAT_MODES, quote.vatMode, { onchange: (e) => update(() => { current().vatMode = e.target.value; }) }))),
+        cards.length ? cards : muted('Nog geen lijnen. Voeg hieronder materiaal, uren of een vrije lijn toe.'),
+        lineButtons(() => current().lines, quote.clientId),
+      ], [
+        card(sums),
+        btn('Klaar, bekijk de offerte', () => go(`offerte/${id}`), 'btn primary big-action'),
+      ]),
+    ],
+  };
+}
+
+/** Invoices an approved offerte. Werkbonnen done for it are attached, so they are not billed twice. */
+function invoiceQuote(quote) {
+  const visits = L.billableVisits(state).filter((v) => v.clientId === quote.clientId);
+  if (!visits.length) { startDraft(quote.clientId, [], quote.id); return; }
+  const boxes = visits.map((v) => [v, h('input', { type: 'checkbox' })]);
+  dialog('Factuur maken van offerte', h('div', { class: 'stack' },
+    h('p', null, 'Van deze klant zijn er werkbonnen die nog niet gefactureerd zijn. Vink aan welke bij deze offerte horen.'),
+    boxes.map(([v, box]) => h('label', { class: 'check' }, box, h('span', null, `${L.fmtDay(v.date)} · ${v.desc}`))),
+    muted('Aangevinkt: zit in de offerteprijs. Niet aangevinkt: ander werk, dat factureer je apart.')), [
+    { label: 'Verder', cls: 'btn primary', run: () => { startDraft(quote.clientId, boxes.filter(([, box]) => box.checked).map(([v]) => v.id), quote.id); } },
+    { label: 'Annuleren' },
+  ]);
+}
+
+function viewQuote(id) {
+  const quote = state.quotes.find((q) => q.id === id);
+  if (!quote) return notFound('offertes');
+  const key = L.quoteStatusKey(state, quote, today);
+  let doc = null;
+  let problem = '';
+  try {
+    doc = L.quoteText(state, quote);
+    if (!state.settings.company.name.trim()) throw new Error('Vul eerst je bedrijfsgegevens in bij Instellingen.');
+  } catch (err) {
+    problem = err.message;
+  }
+  const set = (status) => update(() => Object.assign(quote, { status, decided: status === 'open' ? '' : today }));
+  const remove = () => confirmDialog('Offerte verwijderen?', `${quote.number} voor ${clientName(quote.clientId)}.`, 'Verwijderen', () => {
+    state.quotes = state.quotes.filter((q) => q.id !== quote.id);
+    persist();
+    go('offertes');
+  }, true);
+  const invoice = state.invoices.find((i) => i.id === quote.invoiceId);
+  return {
+    title: quote.title || quote.number,
+    kicker: `Offerte voor ${clientName(quote.clientId)}`,
+    docTitle: `${quote.number} ${clientName(quote.clientId)}`,
+    nodes: [
+      backLink('offertes', 'Offertes'),
+      h('div', { class: 'stack no-print' },
+        h('div', null, quoteStatus(quote)),
+        problem ? h('div', { class: 'note warn' }, problem) : pdfActions(doc, state.settings.logoId),
+        key === 'open' || key === 'expired' ? [
+          h('h2', null, 'Wat zei de klant?'),
+          h('div', { class: 'row' },
+            btn('Akkoord', () => set('accepted'), 'btn primary', { disabled: !doc }),
+            btn('Gaat niet door', () => set('declined'))),
+          btn('Offerte aanpassen', () => go(`offertebewerk/${quote.id}`)),
+          btn('Verwijderen', remove, 'btn danger'),
+        ] : null,
+        key === 'accepted' ? [
+          muted(`Akkoord op ${L.fmtDate(quote.decided)}. Plan het werk bij Planning en noteer op de werkbon wat je doet. Is het klaar, maak dan de factuur.`),
+          btn('Factuur maken', () => invoiceQuote(quote), 'btn primary big-action'),
+          btn('Toch nog niet goedgekeurd', () => set('open'), 'btn link'),
+        ] : null,
+        key === 'declined' ? [btn('Toch nog open', () => set('open')), btn('Verwijderen', remove, 'btn danger')] : null,
+        invoice ? btn(`Factuur ${invoice.number} bekijken`, () => go(`factuur/${invoice.id}`)) : null),
+      doc ? paper(doc, state.settings.logoId) : null,
     ],
   };
 }
@@ -1555,27 +1769,48 @@ async function restoreBackup(file) {
   }, true);
 }
 
-/* ---------- Instellingen ---------- */
+/* ---------- Materiaal ---------- */
 
-const COMPANY_FIELDS = [
-  ['name', 'Bedrijfsnaam'], ['street', 'Straat en nummer'], ['zip', 'Postcode'], ['city', 'Gemeente'], ['vat', 'Btw-nummer'],
-  ['iban', 'IBAN'], ['bic', 'BIC'], ['phone', 'Telefoon', { type: 'tel' }], ['email', 'E-mail', { type: 'email' }],
-];
+function viewMaterials() {
+  const s = state.settings;
+  const sorted = [...s.materials].sort((a, b) => a.name.localeCompare(b.name, 'nl'));
+  const row = (m) => h('div', { class: 'item' },
+    btn(m.priceCents == null ? `${m.name} · per ${m.unit}` : `${m.name} · ${L.euro(m.priceCents)} per ${m.unit}`,
+      () => materialDialog(m), 'chip grow', { 'aria-label': `${m.name} bewerken` }),
+    btn('×', () => confirmDialog('Materiaal verwijderen?', m.name, 'Verwijderen', () => update(() => { s.materials = s.materials.filter((x) => x.id !== m.id); }), true), 'btn step', { 'aria-label': `${m.name} verwijderen` }));
+  const priced = sorted.filter((m) => m.priceCents != null);
+  const unpriced = sorted.filter((m) => m.priceCents == null);
+  return {
+    title: 'Materiaal',
+    kicker: 'Prijzen excl. btw',
+    nodes: [
+      btn('+ Materiaal', () => materialDialog(null), 'btn primary'),
+      columns(
+        card(h('h2', null, 'Met prijs'),
+          priced.length ? priced.map(row) : muted('Nog niets. Tik op een materiaal en vul je prijs in.')),
+        unpriced.length ? card(h('h2', null, 'Nog zonder prijs'),
+          muted('Zodra je een prijs invult, kan je het kiezen bij uren noteren en op werkbonnen.'),
+          unpriced.map(row)) : null),
+    ],
+  };
+}
 
 function materialDialog(material) {
   const name = input(material?.name);
   const unit = input(material?.unit || 'stuk');
-  const price = decimalInput(material ? L.centsStr(material.priceCents) : '');
+  const price = decimalInput(material?.priceCents == null ? '' : L.centsStr(material.priceCents));
   dialog(material ? 'Materiaal bewerken' : 'Nieuw materiaal', h('div', { class: 'stack' },
     field('Naam', name), field('Eenheid', unit), field('Prijs per eenheid, excl. btw (€)', price)), [
     {
       label: 'Bewaren', cls: 'btn primary', run() {
-        const priceCents = L.parseCents(price.value);
+        const priceCents = price.value.trim() ? L.parseCents(price.value) : null;
         if (!name.value.trim()) throw new Error('Vul een naam in.');
-        if (Number.isNaN(priceCents)) throw new Error('Vul een geldige prijs in.');
+        if (Number.isNaN(priceCents)) throw new Error('Vul een geldige prijs in of laat leeg.');
         const data = { name: name.value.trim(), unit: unit.value.trim(), priceCents };
         update(() => {
-          if (material) Object.assign(material, data);
+          // Looked up again: synchronisation may have replaced the list meanwhile.
+          const current = material && state.settings.materials.find((x) => x.id === material.id);
+          if (current) Object.assign(current, data);
           else state.settings.materials.push({ id: L.newId('m'), ...data });
         });
       },
@@ -1583,6 +1818,13 @@ function materialDialog(material) {
     { label: 'Annuleren' },
   ]);
 }
+
+/* ---------- Instellingen ---------- */
+
+const COMPANY_FIELDS = [
+  ['name', 'Bedrijfsnaam'], ['street', 'Straat en nummer'], ['zip', 'Postcode'], ['city', 'Gemeente'], ['vat', 'Btw-nummer'],
+  ['iban', 'IBAN'], ['bic', 'BIC'], ['phone', 'Telefoon', { type: 'tel' }], ['email', 'E-mail', { type: 'email' }],
+];
 
 async function setLogo(file) {
   if (!['image/png', 'image/jpeg', 'image/svg+xml'].includes(file.type)) throw new Error('Kies een PNG-, JPG- of SVG-bestand.');
@@ -1678,11 +1920,6 @@ function viewSettings() {
         field(`Volgend factuurnummer voor ${year}`, next, 'Alleen aanpassen om verder te nummeren na een ander programma. Sla je nummers over, dan zit er een gat in je reeks.'),
         field('Voettekst op de factuur (optioneel)', footer),
         btn('Facturatie bewaren', saveInvoicing, 'btn primary')),
-      card(h('h2', null, 'Materiaal'),
-        s.materials.map((m, i) => h('div', { class: 'item' },
-          btn(`${m.name} · ${L.euro(m.priceCents)} per ${m.unit}`, () => materialDialog(m), 'chip grow', { 'aria-label': `${m.name} bewerken` }),
-          btn('×', () => confirmDialog('Materiaal verwijderen?', m.name, 'Verwijderen', () => update(() => s.materials.splice(i, 1)), true), 'btn step', { 'aria-label': `${m.name} verwijderen` }))),
-        btn('+ Materiaal', () => materialDialog(null))),
       card(h('h2', null, 'Proefmodus'),
         h('label', { class: 'check' }, proef, h('span', null, 'Proefmodus aan (facturen zijn niet geldig)'))),
       card(h('h2', null, 'Back-up'),
@@ -1709,6 +1946,7 @@ async function start() {
     return;
   }
   navigator.storage?.persist?.().catch(() => {});
+  ensureMaterials();
   ensureVisits();
   window.addEventListener('hashchange', () => {
     closeDialogs();
@@ -1734,6 +1972,7 @@ async function start() {
       today = now;
     } else if (!changed) return;
     if (changed) state = L.normalizeState(stored);
+    ensureMaterials();
     ensureVisits();
     render();
   });
