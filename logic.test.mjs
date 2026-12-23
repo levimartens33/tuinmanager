@@ -667,3 +667,81 @@ test('staff survive a back-up, and older back-ups without them still load', () =
   old.state.staff = [{ id: 'p1' }];
   assert.throws(() => L.readBackup(old), /personeel/);
 });
+
+test('a signature lapses when the offerte or werkbon changes', () => {
+  const today = '2027-04-05';
+  const s = stateWithTask(today);
+  const quote = L.newQuote(s, { clientId: 'c1', title: 'Terras', today });
+  quote.lines = [{ id: 'l1', desc: 'Terras', qty: '1', unit: 'stuk', price: '100' }];
+  s.quotes.push(quote);
+  const sign = (of) => ({ name: 'A', date: today, path: '1 1,200 1', of });
+  L.signQuote(quote, sign(L.quoteContent(quote)));
+  assert.equal(quote.status, 'accepted');
+  assert.equal(quote.decided, today);
+  assert.equal(L.quoteText(s, quote).signature.name, 'A');
+  quote.lines[0].price = '150';
+  assert.equal(L.quoteSignature(quote), null);
+  assert.equal(L.quoteText(s, quote).signature, null);
+  L.setQuoteStatus(quote, 'open', today);
+  assert.equal(quote.signature, undefined);
+
+  const v = s.visits[0];
+  Object.assign(v, { status: 'done', materials: [{ name: 'Zand', unit: 'm³', qty: 1, priceCents: 100 }] });
+  v.signature = sign(L.visitContent(v));
+  assert.equal(L.visitSignature(v).name, 'A');
+  v.materials[0].qty = 2;
+  assert.equal(L.visitSignature(v), null);
+  v.materials[0].qty = 1;
+  v.status = 'open';
+  assert.equal(L.visitSignature(v), null);
+  L.deleteVisit(v);
+  assert.equal(v.signature, undefined);
+});
+
+test('signatures and reminder dates survive a back-up; a damaged signature is dropped', () => {
+  const s = L.demoState('2027-04-05');
+  const back = L.readBackup({ app: 'tuinplanner', version: 1, state: JSON.parse(JSON.stringify(s)), photos: {} }).state;
+  assert.equal(back.quotes.filter((q) => L.quoteSignature(q)).length, 1);
+  assert.equal(back.visits.filter((v) => L.visitSignature(v)).length, 1);
+  assert.equal(back.invoices.filter((i) => i.reminded).length, 1);
+  back.quotes.forEach((q) => { if (q.signature) q.signature = { name: 1 }; });
+  assert.equal(L.normalizeState(back).quotes.filter((q) => 'signature' in q).length, 0);
+});
+
+test('phone numbers for WhatsApp', () => {
+  const mobile = { number: '32470123456', mobile: true };
+  for (const n of ['0470 12 34 56', '0470/12.34.56', '+32 470 12 34 56', '+32 (0)470 12 34 56', '0032470123456', '32470123456', '470123456', '+32 0470 12 34 56']) {
+    assert.deepEqual(L.phoneInfo(n), mobile, n);
+  }
+  assert.deepEqual(L.phoneInfo('02 123 45 67'), { number: '3221234567', mobile: false });
+  assert.deepEqual(L.phoneInfo('+31 6 12345678'), { number: '31612345678', mobile: true });
+  assert.deepEqual(L.phoneInfo('00352 621 123 456'), { number: '352621123456', mobile: true });
+  // A Dutch number without country code must not become a Belgian one.
+  for (const n of ['06 12345678', '', 'bel Jan', '0470 12 34 56 of 02 123 45 67', '12345', undefined]) assert.equal(L.phoneInfo(n), null, String(n));
+});
+
+test('reminders: only when due, with the reference and without costs', () => {
+  const today = '2027-04-05';
+  const s = L.demoState(today);
+  const due = s.invoices.filter((i) => L.canRemindInvoice(i, today));
+  assert.ok(due.length >= 1 && due.every((i) => !i.paid && i.dueDate < today));
+  const text = L.invoiceReminder(due[0]).body;
+  assert.ok(text.includes(due[0].ogm) && text.includes(due[0].number));
+  assert.doesNotMatch(text, /kost|intrest|aanmaning/i);
+  const sent = s.quotes.find((q) => L.canRemindQuote(s, q, today));
+  assert.ok(L.quoteReminder(s, sent, today).body.includes(sent.number));
+  L.markReminded(sent, sent.sent);
+  assert.equal(L.quoteReminded(sent), sent.sent);
+  L.markQuoteSent(sent, today);
+  assert.equal(L.quoteReminded(sent), null);
+});
+
+test('a signed werkbon and offerte fit in the PDF', () => {
+  const s = L.demoState('2027-04-05');
+  const bytes = (doc) => Buffer.from(invoicePdf(doc)).toString('latin1');
+  const bon = bytes(L.werkbonText(s, s.visits.find((v) => L.visitSignature(v))));
+  assert.match(bon, /\(ondertekend\)/);
+  assert.match(bon, /1\.3 w 1 J 1 j [\d. ]+ m /);
+  assert.doesNotMatch(bon, /€|\x80/);
+  assert.match(bytes(L.quoteText(s, s.quotes.find((q) => L.quoteSignature(q)))), /1\.3 w 1 J/);
+});
