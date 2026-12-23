@@ -18,11 +18,11 @@ De tab **Materiaal** bevat een standaardlijst met gewone eenheden, zonder prijze
 
 - Een **offerte** maak je vóór het werk: een prijsvoorstel met materiaal, uren en vrije lijnen, als pdf te delen. Ze gebruikt geen factuurnummer.
 - Een **werkbon** vul je tijdens of na het werk in: wat echt gedaan is.
-- Zegt de klant ja, dan maak je van de offerte een factuur. Werkbonnen die bij de offerte horen vink je aan, zodat ze niet nog eens aangerekend worden.
+- Zegt de klant ja, dan plan je het werk in vanaf de offerte, noteer je er uren op of koppel je een bestaande werkbon. Wat gekoppeld is, zit in de offerteprijs en wordt niet nog eens aangerekend.
 
 ## Werkbonnen en gedeeltelijk factureren
 
-- De tab **Werkbonnen** toont wat nog af te werken is, wat nog te factureren is en wat al gefactureerd is.
+- **Offertes**, **Werkbonnen** en **Facturen** zijn op dezelfde manier opgebouwd: bovenaan wat nog actie vraagt, onderaan wat afgerond is, met een link naar de vorige en volgende stap.
 - Een werkbon is **afgesloten** zodra alles erop op een factuur staat; de factuur neemt het dan over. Met **Afsluiten** maak je die factuur, of zet je de rest er gratis op.
 - Op een conceptfactuur kies je welke lijnen en aantallen erop komen. De rest blijft bij "nog te factureren" tot ze op een volgende factuur staat. Iets gratis geven doe je met een lijn aan prijs 0.
 

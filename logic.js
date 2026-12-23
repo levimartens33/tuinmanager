@@ -551,6 +551,39 @@ export function quoteStatusKey(state, quote, today) {
   return quote.validUntil && quote.validUntil < today ? 'expired' : 'open';
 }
 
+/* A werkbon made for an offerte carries `quoteId` (null once unlinked). Its work is in the offerte's price. */
+
+/** The offerte a werkbon belongs to: linked to it, or invoiced together with it. */
+export function quoteOfVisit(state, visit) {
+  const id = visit.quoteId || visitInvoices(state, visit).find((i) => i.quoteId)?.quoteId;
+  return id ? state.quotes.find((q) => q.id === id) || null : null;
+}
+
+/** The linked offerte whose price still has to be invoiced: this werkbon is not charged on its own. */
+export function coveringQuote(state, visit) {
+  const quote = visit.quoteId ? state.quotes.find((q) => q.id === visit.quoteId) : null;
+  return quote && isQuoteBillable(state, quote) && !visitInvoices(state, visit).length ? quote : null;
+}
+
+/** All werkbonnen of an offerte, oldest first. */
+export function visitsOfQuote(state, quote) {
+  const invoiced = state.invoices.find((i) => i.id === quote.invoiceId)?.visitIds || [];
+  return state.visits.filter((v) => v.status !== 'deleted' && (v.quoteId === quote.id || invoiced.includes(v.id)))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/** Links a werkbon to an approved offerte of the same client, or unlinks it with null. */
+export function linkQuote(state, visit, quoteId) {
+  if (visitInvoices(state, visit).length) return false;
+  if (quoteId) {
+    const quote = state.quotes.find((q) => q.id === quoteId);
+    if (!quote || quote.clientId !== visit.clientId || !isQuoteBillable(state, quote)) return false;
+  }
+  visit.quoteId = quoteId || null;
+  visit.touched = true;
+  return true;
+}
+
 /** The invoice draft for an approved offerte. The werkbonnen are covered by its price: no extra lines. */
 export function makeQuoteDraft(state, quoteId, visitIds, today) {
   const quote = state.quotes.find((q) => q.id === quoteId);
@@ -589,6 +622,9 @@ export function finaliseInvoice(state, draft) {
   const gone = 'Een werkbon in dit concept is niet meer beschikbaar. Verwijder het concept en begin opnieuw.';
   let visits = draft.visitIds.map((id) => state.visits.find((v) => v.id === id));
   if (visits.some((v) => !v || v.clientId !== client.id || !isBillable(state, v))) throw new Error(gone);
+  // The offerte's price already holds this work: invoicing it on its own would charge it twice.
+  const covered = !draft.quoteId && visits.map((v) => coveringQuote(state, v)).find(Boolean);
+  if (covered) throw new Error(`Een werkbon hoort bij offerte ${covered.number}. Factureer de offerte, of maak de werkbon eerst los van de offerte.`);
   // A draft from before partial invoicing carries the whole werkbon.
   if (!draft.parts && visits.some((v) => visitInvoices(state, v).length)) throw new Error(gone);
   // Without an offerte only the chosen quantities are billed; the rest of a werkbon stays open.
@@ -653,8 +689,11 @@ export function finaliseInvoice(state, draft) {
   if (quote) quote.invoiceId = invoice.id;
   if (proef) settings.proefNext = seq + 1;
   else settings.counters[year] = seq + 1;
+  // Linked werkbonnen not done yet fall under this price too, so they are never charged afterwards.
+  const linked = quote ? state.visits.filter((v) => v.status !== 'deleted' && v.quoteId === quote.id
+    && !visitInvoices(state, v).length && !visits.includes(v)) : [];
   state.invoices.push(invoice);
-  for (const v of visits) {
+  for (const v of [...visits, ...linked]) {
     // A proef invoice never hides a real one: older versions of the app only look at this field.
     const real = proef && state.invoices.some((i) => i.id === v.invoiceId && !i.proef);
     if (!real) v.invoiceId = invoice.id;
