@@ -8,6 +8,9 @@
   --line: #d8ded5;
   --line-2: #7d897c;
   --radius: 4px;
+  --btn: #e7eee4;
+  --btn-line: #76907a;
+  --today: #111;
   --tint: #dfeee2;
   --warn: #9a3412;
   --amber: #fff4e0;
@@ -108,8 +111,6 @@ dialog .item input.qty { width: 80px; flex: none; text-align: center; }
 .load.full { color: var(--warn); }
 .chip { min-height: 48px; text-align: left; padding: 8px 0; border: 0; border-bottom: 1px solid var(--line); background: none; font-size: 15px; overflow-wrap: anywhere; }
 .chip.on { background: var(--tint); padding-inline: 8px; }
-/* In the week view only days are separated by a line, not the visits within a day. */
-.card > .chip { border-bottom: 0; }
 .chip.tick { display: flex; align-items: center; gap: 12px; }
 .chip.tick::before { content: ""; flex: none; width: 24px; height: 24px; border: 2px solid var(--line-2); border-radius: var(--radius); display: flex; align-items: center; justify-content: center; }
 .chip.tick.on { background: none; padding-inline: 0; }
@@ -244,6 +245,58 @@ dialog h2 { margin: 0; font-size: 19px; }
   .a4 { padding: 10px; font-size: 12px; }
 }
 
+/*
+ * What can be tapped has a shape, the same on every screen. Plain text never gets one.
+ * Primary: dark green. Other actions: light fill with an outline. Choices: white with an outline, the chosen one dark.
+ * Rows that open something end in a chevron.
+ */
+.btn:not(.primary):not(.timer):not(.step), .btn.link, a.pending, .back, .chain a, .doc-links a, a.note {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 6px 14px;
+  border: 1px solid var(--btn-line); border-radius: var(--radius); background-color: var(--btn); color: var(--green);
+  font-weight: 700; text-decoration: none;
+}
+.btn.primary { border: 1px solid var(--green); }
+.btn.danger:not(.primary):not(.timer), .btn.rain:not(.primary):not(.timer) { background-color: #fff; border-color: currentColor; color: var(--warn); }
+.btn.rain:not(.primary):not(.timer) { color: #8a4208; }
+.btn.step, .btn.small, .btn.timer, .period, .toggle, input[type="checkbox"] + .box { border: 1px solid var(--btn-line); }
+.btn.step, .btn.small, .period { background-color: var(--btn); }
+.back, a.pending { align-self: flex-start; }
+a.note { flex-direction: row; justify-content: space-between; background-color: var(--amber); color: var(--text); }
+.row:has(> .btn), .agenda-actions, .doc-actions { column-gap: 8px; row-gap: 8px; }
+.doc-links { gap: 8px; }
+
+.flow a, .status-chip, .switch .toggle {
+  min-height: 44px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: var(--radius); background-color: #fff;
+  color: var(--text); font-weight: 600; box-shadow: none; text-decoration: none;
+}
+.flow a[aria-current], .status-chip[aria-pressed="true"], .switch .toggle[aria-pressed="true"],
+dialog .status-chip[aria-pressed="true"], .card .status-chip[aria-pressed="true"] {
+  border-color: var(--green); background-color: var(--green); color: #fff; font-weight: 700; box-shadow: none; text-decoration: none;
+}
+.status-chip[aria-pressed="true"] .dot { box-shadow: 0 0 0 2px #fff; }
+.status-bar, dialog .status-bar, .card .status-bar { gap: 6px; }
+.flow a { padding: 0 4px; white-space: nowrap; }
+.flow, .switch { border-bottom: 0; }
+.switch { gap: 6px; }
+#main .plan-nav .btn { padding: 4px 8px; min-width: 44px; }
+#main .btn.small { padding: 0; min-width: 0; }
+.period { padding: 0 6px; white-space: nowrap; font-size: 15px; }
+
+a.card, .visit, .line, .chip:not(.tick):not(:disabled) { position: relative; padding-right: 28px; }
+a.card::after, .visit::after, .line::after, .chip:not(.tick):not(:disabled)::after, a.note::after {
+  content: "›" / ""; position: absolute; right: 4px; top: 50%; transform: translateY(-50%); font-size: 28px; line-height: 1; color: var(--green);
+}
+a.note::after { position: static; transform: none; }
+.doc-main strong::after { content: "\a0›" / ""; color: var(--green); font-size: 20px; }
+.card > .chip { border-bottom: 1px solid var(--line); }
+.chip.on { padding-right: 28px; }
+
+/* Today is a black frame, a different kind of mark than the green of appointments and buttons. */
+.card.today, .agenda.today { border: 3px solid var(--today); border-radius: var(--radius); padding: 10px; }
+.mcell.today, .mday.today { background: none; outline: 3px solid var(--today); outline-offset: -3px; }
+.mcell { border-left: 1px solid var(--line); }
+.mcell:nth-child(7n+1) { border-left: 0; }
+
 /* Desktop. "screen" keeps the printed invoice identical. */
 @media screen and (min-width: 900px) {
   body { background: var(--bg); }
@@ -301,14 +354,15 @@ dialog h2 { margin: 0; font-size: 19px; }
   .doc-badges { align-items: flex-start; }
   .doc-badges .badge { align-self: flex-start; }
   .doc-actions { margin-top: 0; flex-direction: column; align-items: flex-start; }
-  .doc-actions .btn { flex: none; min-height: 40px; text-align: left; }
+  .doc-actions .btn { flex: none; min-height: 40px; }
+  .chip:not(.tick)::after { right: 8px; }
 
   .calendar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); max-width: none; }
   .day { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 320px; border-top: 1px solid var(--line); padding: 8px 6px; }
   .day + .day { border-left: 1px solid var(--line); }
   .day h2 { margin: 0; font-size: 14px; }
   .day h2 .day-open { display: flex; flex-direction: column; color: var(--text); font-size: inherit; }
-  .day.today { background: #f3f8f3; }
+  .day.today { border: 3px solid var(--today); border-radius: var(--radius); }
   .day.drop, .mday.drop { background: var(--tint); outline: 2px dashed var(--green); outline-offset: -2px; }
   .month { margin: 0; }
   .mday { display: flex; flex-direction: column; gap: 3px; min-width: 0; min-height: 110px; padding: 4px; border-top: 1px solid var(--line); }
@@ -316,9 +370,9 @@ dialog h2 { margin: 0; font-size: 19px; }
   .mday > .day-open { align-self: flex-start; min-width: 32px; min-height: 26px; }
   .event.compact { flex-direction: row; padding: 2px 6px; font-size: 12px; }
   .event.compact strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  .btn.more { min-height: 24px; padding: 0 4px; align-self: flex-start; font-size: 12px; }
+  .btn.more { min-height: 24px !important; padding: 0 6px !important; align-self: flex-start; font-size: 12px; }
   .day > .btn { margin-top: auto; min-height: 44px; }
-  .event { display: flex; flex-direction: column; gap: 2px; padding: 8px 6px; border-radius: var(--radius); background: var(--soft); font-size: 13px; cursor: pointer; overflow-wrap: anywhere; }
+  .event { display: flex; flex-direction: column; gap: 2px; padding: 8px 6px; border: 1px solid var(--btn-line); border-radius: var(--radius); background: var(--btn); font-size: 13px; cursor: pointer; overflow-wrap: anywhere; }
   .event[draggable="true"] { cursor: grab; }
   .event.on { background: var(--tint); box-shadow: inset 0 0 0 2px var(--green); }
   .event.done { background: none; color: var(--muted); }
