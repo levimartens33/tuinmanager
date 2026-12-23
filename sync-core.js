@@ -4,9 +4,9 @@ import { hasWork } from './logic.js';
 
 /** Settings that travel between devices. lastBackup and welcomed stay on the device. */
 export const SHARED_SETTINGS = [
-  'company', 'logoId', 'rateCents', 'paymentDays', 'vatMode', 'footer', 'counters', 'proef', 'proefNext', 'materials',
+  'company', 'logoId', 'rateCents', 'paymentDays', 'vatMode', 'footer', 'counters', 'proef', 'proefNext', 'materials', 'materialsSeeded',
 ];
-const LISTS = { client: 'clients', task: 'tasks', visit: 'visits', invoice: 'invoices' };
+const LISTS = { client: 'clients', task: 'tasks', visit: 'visits', invoice: 'invoices', quote: 'quotes' };
 export const TYPES = ['settings', ...Object.keys(LISTS)];
 
 export const clone = (x) => (x === undefined ? undefined : JSON.parse(JSON.stringify(x)));
@@ -23,7 +23,7 @@ export function equal(a, b) {
 /** Map of 'type:id' to the record data (references into the state). */
 export function toRecords(state) {
   const out = new Map();
-  out.set('settings:settings', Object.fromEntries(SHARED_SETTINGS.map((k) => [k, state.settings[k]])));
+  out.set('settings:settings', Object.fromEntries(SHARED_SETTINGS.filter((k) => state.settings[k] !== undefined).map((k) => [k, state.settings[k]])));
   for (const [type, list] of Object.entries(LISTS)) for (const x of state[list]) out.set(`${type}:${x.id}`, x);
   return out;
 }

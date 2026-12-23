@@ -37,7 +37,7 @@ export const login = (name, password, label) => call('POST', 'login', null, { na
 
 /** A connection whose base equals the given state: nothing to send, everything to receive. */
 export const connection = (token, user, state) => ({
-  token, user, seq: 0, base: clone(Object.fromEntries(toRecords(state))), uploaded: [], conflicts: [], dismiss: [],
+  token, user, quotes: true, seq: 0, base: clone(Object.fromEntries(toRecords(state))), uploaded: [], conflicts: [], dismiss: [],
 });
 
 /** First device: sends everything it has to the empty server. */
@@ -75,9 +75,15 @@ async function fetchPhotos(state) {
 export async function exchange(state, current) {
   await sendPhotos(state);
   const link = state.sync;
+  // A device that synchronised before it knew offertes fetches everything once more. Its old copy
+  // of them in `base` would otherwise look like a removal.
+  if (!link.quotes) {
+    for (const key of Object.keys(link.base)) if (key.startsWith('quote:')) delete link.base[key];
+    Object.assign(link, { seq: 0, quotes: true });
+  }
   const sent = localChanges(state, link.base);
   const dismiss = [...link.dismiss];
-  const answer = await call('POST', 'sync', link.token, { since: link.seq, changes: sent, dismiss });
+  const answer = await call('POST', 'sync', link.token, { since: link.seq, changes: sent, dismiss, quotes: true });
   if (current() !== state || state.sync !== link) return { changed: false, stale: true };
   const changed = applyRemote(state, link.base, answer.records, sent);
   link.seq = answer.seq;

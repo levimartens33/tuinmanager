@@ -261,3 +261,31 @@ test('every file the service worker caches is served, the logo as SVG', async (t
     assert.equal((await fetch(`${url}/${file}`)).status, 200, file);
   }
 });
+
+test('offertes reach the other device, the server invoices them, and an old app cannot remove them', async () => {
+  const { server, call, token, a, b, sync } = await twoDevices();
+  try {
+    const clientId = a.state.clients[0].id;
+    const quote = L.newQuote(a.state, { clientId, title: 'Terras', today });
+    quote.lines.push({ id: 'l1', desc: 'Aanleg', qty: '1', unit: 'stuk', price: '500' });
+    quote.status = 'accepted';
+    a.state.quotes.push(quote);
+    await sync(a);
+    await sync(b);
+    assert.equal(b.state.quotes[0].title, 'Terras');
+
+    // The test devices send no `quotes` flag, like an app from before the offertes.
+    await call('POST', 'sync', token, { since: 0, changes: [{ key: `quote:${quote.id}`, base: clone(quote), data: null }] });
+    const after = await call('POST', 'sync', token, { since: 0, changes: [] });
+    assert.ok(after.records.find((r) => r.key === `quote:${quote.id}`).data);
+
+    const made = await call('POST', 'invoices', token, { requestId: 'r-quote', draft: L.makeQuoteDraft(b.state, quote.id, [], today) });
+    assert.equal(made.status, 200, made.error);
+    await sync(a);
+    assert.equal(a.state.quotes[0].invoiceId, made.id);
+    const again = await call('POST', 'invoices', token, { requestId: 'r-twice', draft: L.makeQuoteDraft(b.state, quote.id, [], today) });
+    assert.equal(again.status, 409);
+  } finally {
+    server.close();
+  }
+});

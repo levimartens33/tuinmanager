@@ -127,7 +127,7 @@ export function invoicePdf(doc, logo = null) {
   /* invoice data left, customer right */
   const top = y;
   y += 16;
-  text('Factuur', LEFT, y, { font: 'F2', size: 16 });
+  text(doc.heading, LEFT, y, { font: 'F2', size: 16 });
   y += 4;
   for (const [label, value] of doc.meta) {
     text(label, LEFT, y + 14, { color: GREY });
@@ -138,6 +138,10 @@ export function invoicePdf(doc, logo = null) {
   paragraph([[doc.customer.name, 'F2']], LEFT + 290, RIGHT - LEFT - 290, { size: 11, leading: 16 });
   for (const line of doc.customer.lines) paragraph([[line, 'F1']], LEFT + 290, RIGHT - LEFT - 290);
   y = Math.max(y, metaBottom) + 28;
+  if (doc.subject) {
+    paragraph([[doc.subject, 'F2']], LEFT, RIGHT - LEFT, { size: 12, leading: 16 });
+    y += 6;
+  }
 
   /* lines */
   const cols = [RIGHT - 165, RIGHT - 82, RIGHT]; // right edges of quantity, price and amount
@@ -181,8 +185,19 @@ export function invoicePdf(doc, logo = null) {
     paragraph([[doc.vatText, 'F1']], LEFT, full);
     y += 8;
   }
-  room(48);
-  paragraph([[doc.payment.before, 'F1'], [`${doc.payment.ogm}.`, 'F2']], LEFT, full);
+  if (doc.payment) {
+    room(48);
+    paragraph([[doc.payment.before, 'F1'], [`${doc.payment.ogm}.`, 'F2']], LEFT, full);
+  } else {
+    // Room to sign below the last sentence.
+    room(110);
+    for (const sentence of doc.closing) {
+      paragraph([[sentence, 'F1']], LEFT, full);
+      y += 8;
+    }
+    y += 50;
+    rule(y);
+  }
   if (doc.footer) {
     y += 10;
     for (const line of doc.footer.split('\n')) {

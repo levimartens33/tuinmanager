@@ -8,7 +8,17 @@ Op een breed scherm (vanaf 900 px) krijg je een desktopweergave; telefoon en com
 ## Planning en tarieven
 
 - **Planning** toont een dag, week of maand; je keuze wordt op dit toestel onthouden. Op een breed scherm versleep je een klus naar een andere dag.
-- Per klant kan je bij "Bewerken" een eigen uurtarief en eigen materiaalprijzen instellen. Leeg = de standaardprijs uit Instellingen. Een prijs op de afspraak of klus zelf gaat voor. Definitieve facturen veranderen nooit.
+- Per klant kan je bij "Bewerken" een eigen uurtarief en eigen materiaalprijzen instellen. Leeg = de standaardprijs. Een prijs op de afspraak of klus zelf gaat voor. Definitieve facturen veranderen nooit.
+
+## Materiaal
+
+De tab **Materiaal** bevat een standaardlijst met gewone eenheden, zonder prijzen. Vul je eigen prijs in; pas dan kan je het materiaal kiezen bij uren noteren en op werkbonnen.
+
+## Offertes en werkbonnen
+
+- Een **offerte** maak je vóór het werk: een prijsvoorstel met materiaal, uren en vrije lijnen, als pdf te delen. Ze gebruikt geen factuurnummer.
+- Een **werkbon** vul je tijdens of na het werk in: wat echt gedaan is.
+- Zegt de klant ja, dan maak je van de offerte een factuur. Werkbonnen die bij de offerte horen vink je aan, zodat ze niet nog eens aangerekend worden.
 
 ## Uren noteren en facturen delen
 

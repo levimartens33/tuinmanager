@@ -107,19 +107,21 @@ function dropStaleVisits(db, taskId) {
   }
 }
 
-export function sync(db, { since = 0, changes = [], dismiss = [] }) {
+export function sync(db, { since = 0, changes = [], dismiss = [], quotes = false }) {
   if (!Array.isArray(changes) || !changes.every(validChange)) throw new HttpError(400, 'Ongeldige wijziging.');
   return transaction(db, () => {
     const pushed = new Set();
     const changedTasks = new Set();
     // Tasks and clients first, so that visits of a removed task are recognised.
-    const order = (c) => ['settings', 'client', 'task', 'visit', 'invoice'].indexOf(splitKey(c.key)[0]);
+    const order = (c) => ['settings', 'client', 'task', 'visit', 'invoice', 'quote'].indexOf(splitKey(c.key)[0]);
     for (const change of [...changes].sort((a, b) => order(a) - order(b))) {
       const { key } = change;
       const [type] = splitKey(key);
       pushed.add(key);
       const row = getRow(db, key);
       const current = parse(row);
+      // An app that does not know offertes yet reports them as removed.
+      if (type === 'quote' && change.data === null && !quotes) continue;
       if (type === 'invoice') {
         // Invoices are made by the server; only the payment status may change.
         if (current && change.data) putRecord(db, key, { ...current, paid: change.data.paid ?? null });
@@ -130,8 +132,8 @@ export function sync(db, { since = 0, changes = [], dismiss = [] }) {
       if (type === 'client' && change.data === null
         && db.prepare("SELECT 1 FROM records WHERE key LIKE 'invoice:%' AND json_extract(data, '$.client.id') = ?").get(splitKey(key)[1])) continue;
       let incoming = change;
-      // Only the server knows which invoice a visit is on.
-      if (type === 'visit' && change.data) {
+      // Only the server knows which invoice a visit or offerte is on.
+      if ((type === 'visit' || type === 'quote') && change.data) {
         const invoiceId = current?.invoiceId ?? change.data.invoiceId ?? null;
         incoming = {
           key,
@@ -181,6 +183,7 @@ export function invoice(db, { requestId, draft }) {
     }
     putRecord(db, `invoice:${made.id}`, made);
     for (const v of state.visits) if (v.invoiceId === made.id) putRecord(db, `visit:${v.id}`, v);
+    if (made.quoteId) putRecord(db, `quote:${made.quoteId}`, state.quotes.find((q) => q.id === made.quoteId));
     const settings = parse(getRow(db, 'settings:settings'));
     putRecord(db, 'settings:settings', { ...settings, counters: state.settings.counters, proefNext: state.settings.proefNext });
     db.prepare('INSERT INTO requests VALUES (?, ?)').run(requestId, made.id);
@@ -202,7 +205,7 @@ export function importBackup(db, data) {
     for (const [id, photo] of Object.entries(photos)) putPhoto(db, id, photo);
     const s = state.settings;
     putRecord(db, 'settings:settings', Object.fromEntries(SHARED_SETTINGS.map((k) => [k, s[k]])));
-    for (const [type, list] of [['client', 'clients'], ['task', 'tasks'], ['visit', 'visits'], ['invoice', 'invoices']]) {
+    for (const [type, list] of [['client', 'clients'], ['task', 'tasks'], ['visit', 'visits'], ['invoice', 'invoices'], ['quote', 'quotes']]) {
       for (const x of state[list]) putRecord(db, `${type}:${x.id}`, x);
     }
     return { ok: true };
