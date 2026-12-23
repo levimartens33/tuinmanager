@@ -462,3 +462,81 @@ test('a long invoice runs over several pages', () => {
 test('characters outside the PDF font are replaced, never dropped', () => {
   assert.equal(winAnsi('€ é – ’ Łukasz č 漢'), '\x80 é \x96 \x92 Lukasz c ?');
 });
+
+/* ---------- partial invoicing ---------- */
+
+function hoursState() {
+  const s = stateWithTask('2027-04-05');
+  s.visits = [L.makeVisit({
+    id: 'w1', clientId: 'c1', desc: 'Snoeien', date: '2027-04-05', billing: 'hourly', priceCents: 5000,
+    status: 'done', minutes: 180, materials: [{ name: 'Compost', unit: 'zak', qty: 4, priceCents: 800 }],
+  })];
+  return s;
+}
+const bill = (s, draft) => L.finaliseInvoice(s, draft);
+const rest = (s) => L.openParts(s, s.visits[0]).map((p) => [p.part === 'work' ? 'work' : p.desc, p.qty]);
+
+test('a werkbon billed in parts keeps the rest open and never bills twice', () => {
+  const s = hoursState();
+  const draft = L.makeDraft(s, 'c1', ['w1'], '2027-04-06');
+  draft.lines[0].qty = '2';
+  draft.lines.splice(1, 1);
+  assert.deepEqual(L.draftRest(s, draft).map((r) => [r.unit, r.qty]), [['uur', 1], ['zak', 4]]);
+  const stale = L.makeDraft(s, 'c1', ['w1'], '2027-04-06');
+  const first = bill(s, draft);
+  assert.equal(first.subtotalCents, 10000);
+  assert.deepEqual(rest(s), [['work', 1], ['Compost', 4]]);
+  assert.equal(L.billableVisits(s).length, 1);
+  assert.throws(() => bill(s, stale), /niet meer beschikbaar/);
+
+  const next = L.makeDraft(s, 'c1', ['w1'], '2027-04-07');
+  assert.deepEqual(next.lines.map((l) => l.qty), ['1', '4']);
+  assert.equal(bill(s, next).subtotalCents, 5000 + 3200);
+  assert.deepEqual(rest(s), []);
+  assert.equal(L.billableVisits(s).length, 0);
+});
+
+test('a line left out of a draft can be put back, and a free line counts as billed', () => {
+  const s = hoursState();
+  const draft = L.makeDraft(s, 'c1', ['w1'], '2027-04-06');
+  draft.lines[0].qty = '1';
+  draft.lines.splice(1, 1);
+  for (const r of L.draftRest(s, draft)) L.addRest(s, draft, r);
+  assert.deepEqual(draft.lines.map((l) => l.qty), ['3', '4']);
+  assert.deepEqual(L.draftRest(s, draft), []);
+  draft.lines[1].price = '0';
+  assert.equal(bill(s, draft).subtotalCents, 15000);
+  assert.deepEqual(rest(s), []);
+});
+
+test('a werkbon with no line left on the draft is not on the invoice', () => {
+  const s = hoursState();
+  const draft = L.makeDraft(s, 'c1', ['w1'], '2027-04-06');
+  draft.lines = [{ desc: 'Voorschot', qty: '1', unit: 'stuk', price: '10' }];
+  const invoice = bill(s, draft);
+  assert.deepEqual([invoice.visitIds, invoice.workDates, s.visits[0].invoiceId], [[], [], null]);
+  assert.deepEqual(rest(s), [['work', 3], ['Compost', 4]]);
+});
+
+test('invoices and drafts from before partial invoicing cover the whole werkbon', () => {
+  const s = hoursState();
+  const old = L.makeDraft(s, 'c1', ['w1'], '2027-04-06');
+  delete old.parts;
+  old.lines = old.lines.slice(0, 1).map(({ desc, qty, unit, price }) => ({ desc, qty, unit, price }));
+  const invoice = bill(s, old);
+  assert.equal(invoice.billed, undefined);
+  assert.deepEqual(rest(s), []);
+  const backup = JSON.parse(JSON.stringify({ app: 'tuinplanner', version: 1, state: s, photos: {} }));
+  assert.deepEqual(L.openParts(L.readBackup(backup).state, s.visits[0]), []);
+});
+
+test('partial invoices survive a back-up, and proef ones let go when proefmodus is off', () => {
+  const s = hoursState();
+  const draft = L.makeDraft(s, 'c1', ['w1'], '2027-04-06');
+  draft.lines.splice(1, 1);
+  bill(s, draft);
+  const restored = L.readBackup(JSON.parse(JSON.stringify({ app: 'tuinplanner', version: 1, state: s, photos: {} }))).state;
+  assert.deepEqual(rest(restored), [['Compost', 4]]);
+  s.settings.proef = false;
+  assert.deepEqual(rest(s), [['work', 3], ['Compost', 4]]);
+});

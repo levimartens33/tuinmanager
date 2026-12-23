@@ -20,9 +20,14 @@ De tab **Materiaal** bevat een standaardlijst met gewone eenheden, zonder prijze
 - Een **werkbon** vul je tijdens of na het werk in: wat echt gedaan is.
 - Zegt de klant ja, dan maak je van de offerte een factuur. Werkbonnen die bij de offerte horen vink je aan, zodat ze niet nog eens aangerekend worden.
 
+## Werkbonnen en gedeeltelijk factureren
+
+- De tab **Werkbonnen** toont wat nog af te werken is, wat nog te factureren is en wat al gefactureerd is.
+- Op een conceptfactuur kies je welke lijnen en aantallen erop komen. De rest blijft bij "nog te factureren" tot ze op een volgende factuur staat. Iets gratis geven doe je met een lijn aan prijs 0.
+
 ## Uren noteren en facturen delen
 
-- **Uren noteren** (bij Planning en op de klantfiche): klant, uren en materiaal invullen, zonder eerst iets te plannen. Het komt als afgesloten werkbon bij "Te factureren", aan het uurtarief van de klant.
+- **Uren noteren** (bij Planning, Werkbonnen en op de klantfiche): klant, uren en materiaal invullen, zonder eerst iets te plannen. Het komt als afgesloten werkbon bij Werkbonnen, nog te factureren, aan het uurtarief van de klant.
 - Op een factuur stuur je met **Delen** de pdf rechtstreeks door via WhatsApp of mail. Kan het toestel dat niet, dan bewaar je de pdf en voeg je ze zelf toe.
 
 ## Lokaal starten
