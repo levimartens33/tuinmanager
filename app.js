@@ -275,7 +275,7 @@ function visitCard(v) {
       h('strong', null, clientName(v.clientId)),
       h('span', { class: 'muted' }, v.desc),
       h('span', { class: 'muted' }, [c?.city, overdue ? `gepland ${L.fmtDay(v.date)}` : null].filter(Boolean).join(' · '))),
-    running ? badge('Klok loopt', 'warn') : v.status === 'done' ? badge('Klaar', 'ok') : overdue ? badge('Te laat', 'warn') : badge('Open'));
+    running ? badge('Klok loopt', 'warn') : L.isClosed(state, v) ? badge('Afgesloten') : v.status === 'done' ? badge('Klaar', 'ok') : overdue ? badge('Te laat', 'warn') : badge('Open'));
 }
 
 function backupNudge() {
@@ -374,7 +374,7 @@ function billingPanels() {
   const unpaid = L.unpaidInvoices(state, today);
   return [
     panel(`Nog te factureren (${billable.length})`,
-      billable.length ? billable.map((v) => line(`bon/${v.id}`, clientName(v.clientId), `${L.fmtDay(v.date)} · ${v.desc}`)) : muted('Geen afgesloten werkbonnen zonder factuur.'),
+      billable.length ? billable.map((v) => line(`bon/${v.id}`, clientName(v.clientId), `${L.fmtDay(v.date)} · ${v.desc}`)) : muted('Geen werkbonnen die nog gefactureerd moeten worden.'),
       billable.length ? h('a', { class: 'btn', href: '#werkbonnen' }, 'Naar werkbonnen') : null),
     panel(`Onbetaalde facturen (${unpaid.list.length})`,
       h('p', { class: 'amount' }, L.euro(unpaid.totalCents)),
@@ -1058,9 +1058,9 @@ function elapsedText() {
   return `Stop · ${Math.floor(secs / 3600)}:${two(Math.floor(secs / 60) % 60)}:${two(secs % 60)}`;
 }
 
-function startDraft(clientId, visitIds, quoteId) {
+function startDraft(clientId, visitIds, quoteId, draft) {
   const make = () => {
-    state.draft = quoteId ? L.makeQuoteDraft(state, quoteId, visitIds, today) : L.makeDraft(state, clientId, visitIds, today);
+    state.draft = draft || (quoteId ? L.makeQuoteDraft(state, quoteId, visitIds, today) : L.makeDraft(state, clientId, visitIds, today));
     billSelection = new Set();
     persist();
     go('concept');
@@ -1089,9 +1089,19 @@ function finishVisit(v, workDate) {
       }
     }
   });
-  dialog('Werkbon afgesloten', h('p', null, `${clientName(v.clientId)} – ${v.desc}`), [
+  dialog('Werk is klaar', h('p', null, `${clientName(v.clientId)} – ${v.desc}`), [
     { label: 'Factuur maken', cls: 'btn primary', run: () => { startDraft(v.clientId, [v.id]); } },
     { label: 'Later factureren', run: () => { go('planning'); } },
+  ]);
+}
+
+/** A werkbon closes once everything on it is on an invoice, charged or for nothing. */
+function closeDialog(v) {
+  const amount = L.euro(L.partsAmount(L.openParts(state, v)));
+  dialog('Werkbon afsluiten', h('p', null, `Nog ${amount} excl. btw staat niet op een factuur. De werkbon sluit zodra alles op een factuur staat.`), [
+    { label: 'Factuur maken', cls: 'btn primary', run: () => { startDraft(v.clientId, [v.id]); } },
+    { label: 'Gratis op de factuur zetten', run: () => { startDraft(v.clientId, [v.id], null, L.makeFreeDraft(state, v.id, today)); } },
+    { label: 'Annuleren' },
   ]);
 }
 
@@ -1249,12 +1259,16 @@ function viewWorkOrder(id) {
       summary,
       rest,
       !locked ? [
-        btn('Werkbon afsluiten', () => finishVisit(v, workDate.value), 'btn primary big-action'),
+        btn('Werk is klaar', () => finishVisit(v, workDate.value), 'btn primary big-action'),
         btn('Deze beurt verwijderen', () => removeVisit(v, () => go(bonFrom)), 'btn danger'),
       ] : [
         open.length ? btn(invoices.length ? 'Factuur maken voor de rest' : 'Factuur maken', () => startDraft(v.clientId, [v.id]), 'btn primary big-action') : null,
+        open.length ? btn('Afsluiten', () => closeDialog(v)) : h('div', { class: 'note' }, 'Afgesloten: alles staat op een factuur.'),
         // Once something is invoiced the werkbon stays as it is.
-        invoices.length ? invoiceLinks : btn('Werkbon heropenen', () => update(() => { v.status = 'open'; v.invoiceId = null; })),
+        invoices.length ? invoiceLinks : [
+          btn('Werkbon heropenen', () => update(() => { v.status = 'open'; v.invoiceId = null; })),
+          btn('Werkbon verwijderen', () => removeVisit(v, () => go(bonFrom)), 'btn danger'),
+        ],
         released ? h('a', { class: 'btn', href: `#factuur/${released.id}` }, 'Bekijk de factuur') : null,
       ],
       ]),
@@ -1338,9 +1352,9 @@ function viewWorkOrders() {
       h('h2', null, `Nog af te werken (${todo.length})`),
       todo.length ? h('div', { class: 'cards' }, todo.map(visitCard)) : muted('Niets open tot en met vandaag. Latere klussen staan bij Planning.'),
       h('h2', null, `Nog te factureren (${billable.length})`),
-      billable.length ? toInvoiceCards(billable) : muted('Geen afgesloten werkbonnen die nog gefactureerd moeten worden.'),
+      billable.length ? toInvoiceCards(billable) : muted('Geen werkbonnen die nog gefactureerd moeten worden.'),
       billed.length ? [
-        h('h2', null, `Gefactureerd (${billed.length})`),
+        h('h2', null, `Afgesloten (${billed.length})`),
         h('div', { class: 'cards' }, (showAllBilled ? billed : billed.slice(0, BILLED_SHOWN)).map((v) => h('a', { class: 'card', href: `#bon/${v.id}` },
           h('strong', null, clientName(v.clientId)),
           h('span', { class: 'muted' }, `${L.fmtDayYear(v.date)} · ${v.desc}`)))),
