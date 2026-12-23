@@ -598,3 +598,25 @@ test('the link to an offerte survives a back-up', () => {
   const restored = L.readBackup(JSON.parse(JSON.stringify({ app: 'tuinplanner', version: 1, state: s, photos: {} }))).state;
   assert.equal(L.coveringQuote(restored, restored.visits[0]).id, quote.id);
 });
+
+/* ---------- follow-up statuses ---------- */
+
+test('the example set has an offerte, werkbon and factuur in every status, on proef numbers only', () => {
+  const s = L.demoState('2027-04-06');
+  const found = (list) => [...new Set(list)].sort();
+  assert.deepEqual(found(s.quotes.map((q) => L.quoteStep(s, q, '2027-04-06'))), ['accepted', 'declined', 'draft', 'invoiced', 'sent', 'workorder']);
+  assert.deepEqual(found(s.invoices.map((i) => L.invoiceStep(i, '2027-04-06'))), ['overdue', 'paid', 'sent', 'unsent']);
+  assert.deepEqual(found(s.visits.map((v) => v.status === 'done' && !L.isBillable(s, v))), [false, true]);
+  assert.ok(s.invoices.every((i) => i.proef));
+  assert.equal(L.unpaidInvoices(s, '2027-04-06').totalCents, 0);
+  assert.deepEqual(s.settings.counters, {});
+});
+
+test('an offerte changed after sending counts as not sent', () => {
+  const { s, quote } = quotedState();
+  quote.status = 'open';
+  L.markQuoteSent(quote, '2027-04-02');
+  assert.equal(L.quoteStep(s, quote, '2027-04-03'), 'sent');
+  quote.lines[0].price = '950';
+  assert.equal(L.quoteStep(s, quote, '2027-04-03'), 'draft');
+});

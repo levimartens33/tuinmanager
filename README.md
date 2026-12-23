@@ -22,7 +22,9 @@ De tab **Materiaal** bevat een standaardlijst met gewone eenheden, zonder prijze
 
 ## Werkbonnen en gedeeltelijk factureren
 
-- **Offertes**, **Werkbonnen** en **Facturen** zijn op dezelfde manier opgebouwd: bovenaan wat nog actie vraagt, onderaan wat afgerond is, met een link naar de vorige en volgende stap.
+- Onder **Opvolging** staan offertes, werkbonnen en facturen, met een filter op klant en op status, en links naar de vorige en volgende stap.
+- De app kan niet zien of een bericht echt vertrokken is. Na "Delen" staat een offerte of factuur op doorgestuurd; bij afdrukken of bewaren tik je dat zelf aan.
+- **Voorbeeld bekijken** (bij Instellingen) toont verzonnen gegevens in elke status. Ze worden niet bewaard.
 - Een werkbon is **afgesloten** zodra alles erop op een factuur staat; de factuur neemt het dan over. Met **Afsluiten** maak je die factuur, of zet je de rest er gratis op.
 - Op een conceptfactuur kies je welke lijnen en aantallen erop komen. De rest blijft bij "nog te factureren" tot ze op een volgende factuur staat. Iets gratis geven doe je met een lijn aan prijs 0.
 
