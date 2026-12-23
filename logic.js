@@ -367,6 +367,31 @@ export const materialPrice = (state, clientId, material) => clientOf(state, clie
 /** A price on the task or job wins; an hourly one without price follows the client's rate. */
 export const visitPrice = (state, visit) => visit.priceCents ?? (visit.billing === 'hourly' ? clientRate(state, visit.clientId) : 0);
 
+/* ---------- materials ---------- */
+
+// Common garden materials with their usual unit. No prices: those are the gardener's own.
+const STANDARD_MATERIALS = [
+  ['boomschors', 'Boomschors', 'zak'], ['compost', 'Compost', 'm³'], ['graszaad', 'Graszaad', 'kg'], ['graszoden', 'Graszoden', 'm²'],
+  ['grind', 'Grind', 'kg'], ['groenafval', 'Groenafval afvoeren', 'aanhanger'], ['haagplanten', 'Haagplanten', 'stuk'], ['kalk', 'Kalk', 'zak'],
+  ['meststof', 'Meststof', 'zak'], ['potgrond', 'Potgrond', 'zak'], ['siersplit', 'Siersplit', 'kg'], ['teelaarde', 'Teelaarde', 'm³'],
+  ['vasteplanten', 'Vaste planten', 'stuk'], ['worteldoek', 'Worteldoek', 'm²'], ['zand', 'Zand', 'm³'],
+];
+
+const sameName = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+
+/** Adds the standard list once, so removed ones stay away. Fixed ids keep two devices from doubling them. */
+export function addStandardMaterials(state) {
+  const s = state.settings;
+  if (s.materialsSeeded) return false;
+  const missing = STANDARD_MATERIALS.filter(([key, name]) => !s.materials.some((m) => m.id === `std-${key}` || sameName(m.name, name)));
+  s.materials = [...s.materials, ...missing.map(([key, name, unit]) => ({ id: `std-${key}`, name, unit, priceCents: null }))];
+  s.materialsSeeded = true;
+  return true;
+}
+
+/** Only materials with a price can be put on a werkbon. */
+export const pricedMaterials = (state) => state.settings.materials.filter((m) => m.priceCents != null);
+
 /* ---------- invoices ---------- */
 
 /** Done and not on a real invoice. Proef invoices release their werkbon once proefmodus is off. */
@@ -415,6 +440,50 @@ export function makeDraft(state, clientId, visitIds, today) {
   };
 }
 
+/* ---------- offertes ---------- */
+
+// An offerte is a price proposed before the work. It never uses an invoice number.
+export const quoteNumber = (year, seq) => `OFF-${year}-${String(seq).padStart(3, '0')}`;
+
+export function newQuote(state, { clientId, title, today }) {
+  const year = Number(today.slice(0, 4));
+  const seq = state.quotes.filter((q) => q.year === year).reduce((m, q) => Math.max(m, q.seq), 0) + 1;
+  return {
+    id: newId('o'), number: quoteNumber(year, seq), year, seq, clientId, title,
+    date: today, validUntil: addDays(today, 30), vatMode: state.settings.vatMode,
+    lines: [], status: 'open', decided: '', invoiceId: null,
+  };
+}
+
+/** Approved and not on a real invoice (a proef invoice releases it once proefmodus is off). */
+export function isQuoteBillable(state, quote) {
+  if (quote.status !== 'accepted') return false;
+  if (!quote.invoiceId) return true;
+  const inv = state.invoices.find((i) => i.id === quote.invoiceId);
+  return !inv || (inv.proef && !state.settings.proef);
+}
+
+export const billableQuotes = (state, clientId) =>
+  state.quotes.filter((q) => (!clientId || q.clientId === clientId) && isQuoteBillable(state, q));
+
+/** 'open' | 'expired' | 'accepted' | 'invoiced' | 'declined' */
+export function quoteStatusKey(state, quote, today) {
+  if (quote.status === 'accepted') return isQuoteBillable(state, quote) ? 'accepted' : 'invoiced';
+  if (quote.status === 'declined') return 'declined';
+  return quote.validUntil && quote.validUntil < today ? 'expired' : 'open';
+}
+
+/** The invoice draft for an approved offerte. The werkbonnen are covered by its price: no extra lines. */
+export function makeQuoteDraft(state, quoteId, visitIds, today) {
+  const quote = state.quotes.find((q) => q.id === quoteId);
+  return {
+    ...makeDraft(state, quote.clientId, visitIds, today),
+    quoteId,
+    vatMode: quote.vatMode,
+    lines: quote.lines.map(({ desc, qty, unit, price }) => ({ desc, qty, unit, price })),
+  };
+}
+
 export function parseLines(draftLines) {
   return draftLines
     .filter((l) => l.desc.trim() || String(l.price).trim())
@@ -442,6 +511,10 @@ export function finaliseInvoice(state, draft) {
   const visits = draft.visitIds.map((id) => state.visits.find((v) => v.id === id));
   if (visits.some((v) => !v || v.clientId !== client.id || !isBillable(state, v))) {
     throw new Error('Een werkbon in dit concept is niet meer beschikbaar. Verwijder het concept en begin opnieuw.');
+  }
+  const quote = draft.quoteId ? state.quotes.find((q) => q.id === draft.quoteId) : null;
+  if (draft.quoteId && (!quote || quote.clientId !== client.id || !isQuoteBillable(state, quote))) {
+    throw new Error('De offerte van dit concept is niet meer beschikbaar. Verwijder het concept en begin opnieuw.');
   }
   const year = Number(draft.date.slice(0, 4));
   if (!proef) {
@@ -480,7 +553,9 @@ export function finaliseInvoice(state, draft) {
     footer: settings.footer,
     visitIds: [...draft.visitIds],
     paid: null,
+    ...(quote ? { quoteId: quote.id, quoteNumber: quote.number } : {}),
   };
+  if (quote) quote.invoiceId = invoice.id;
   if (proef) settings.proefNext = seq + 1;
   else settings.counters[year] = seq + 1;
   state.invoices.push(invoice);
@@ -488,35 +563,69 @@ export function finaliseInvoice(state, draft) {
   return invoice;
 }
 
+const town = (x) => [x.zip, x.city].filter(Boolean).join(' ');
+const companyBlock = (c) => ({
+  name: c.name,
+  lines: [c.street, town(c), c.vat && `Btw ${c.vat}`, c.iban && `IBAN ${c.iban}`, c.bic && `BIC ${c.bic}`, c.phone, c.email].filter(Boolean),
+});
+const customerBlock = (k) => ({
+  name: k.name,
+  lines: [k.contact && `t.a.v. ${k.contact}`, k.street, town(k), k.vat && `Btw ${k.vat}`].filter(Boolean),
+});
+const TABLE_HEAD = ['Omschrijving', 'Aantal', 'Prijs excl.', 'Bedrag'];
+const tableRows = (lines) => lines.map((l) => [l.desc, `${decStr(l.qty)} ${l.unit}`, euro(l.priceCents), euro(l.amountCents)]);
+const totalRows = (t, label) => [['Subtotaal', euro(t.subtotalCents)], [`Btw ${t.rate}%`, euro(t.vatCents)], [label, euro(t.totalCents)]];
+
 /** Everything printed on an invoice, as text; the screen and the PDF both use this. */
 export function invoiceText(inv) {
   const c = inv.company;
-  const k = inv.client;
-  const town = (x) => [x.zip, x.city].filter(Boolean).join(' ');
   return {
+    heading: 'Factuur',
     title: `Factuur ${inv.number}`,
     watermark: inv.proef ? 'PROEF – geen geldige factuur' : '',
-    company: {
-      name: c.name,
-      lines: [c.street, town(c), c.vat && `Btw ${c.vat}`, c.iban && `IBAN ${c.iban}`, c.bic && `BIC ${c.bic}`, c.phone, c.email].filter(Boolean),
-    },
-    customer: {
-      name: k.name,
-      lines: [k.contact && `t.a.v. ${k.contact}`, k.street, town(k), k.vat && `Btw ${k.vat}`].filter(Boolean),
-    },
+    company: companyBlock(c),
+    customer: customerBlock(inv.client),
     meta: [
       ['Nummer', inv.number], ['Factuurdatum', fmtDate(inv.date)], ['Vervaldag', fmtDate(inv.dueDate)],
       ...(inv.workDates.length ? [['Datum werken', inv.workDates.map(fmtDate).join(', ')]] : []),
+      ...(inv.quoteNumber ? [['Offerte', inv.quoteNumber]] : []),
     ],
-    head: ['Omschrijving', 'Aantal', 'Prijs excl.', 'Bedrag'],
-    rows: inv.lines.map((l) => [l.desc, `${decStr(l.qty)} ${l.unit}`, euro(l.priceCents), euro(l.amountCents)]),
-    totals: [['Subtotaal', euro(inv.subtotalCents)], [`Btw ${inv.rate}%`, euro(inv.vatCents)], ['Te betalen', euro(inv.totalCents)]],
+    head: TABLE_HEAD,
+    rows: tableRows(inv.lines),
+    totals: totalRows(inv, 'Te betalen'),
     vatText: VAT_TEXT[inv.vatMode] || '',
     payment: {
       before: `Gelieve ${euro(inv.totalCents)} te betalen voor ${fmtDate(inv.dueDate)}${c.iban ? ` op ${c.iban}` : ''} met vermelding van de gestructureerde mededeling `,
       ogm: inv.ogm,
     },
     footer: inv.footer || '',
+  };
+}
+
+/** The same for an offerte, built from the current company and client data. Throws on a bad line. */
+export function quoteText(state, quote) {
+  const lines = parseLines(quote.lines);
+  if (!lines.length) throw new Error('Voeg minstens één lijn toe.');
+  const c = state.settings.company;
+  const client = state.clients.find((x) => x.id === quote.clientId);
+  return {
+    heading: 'Offerte',
+    title: `Offerte ${quote.number}`,
+    watermark: c.example ? 'VOORBEELD' : '',
+    company: companyBlock(c),
+    customer: customerBlock(client || { name: '' }),
+    meta: [
+      ['Nummer', quote.number], ['Datum', fmtDate(quote.date)],
+      ...(isDate(quote.validUntil) ? [['Geldig tot', fmtDate(quote.validUntil)]] : []),
+    ],
+    subject: quote.title,
+    head: TABLE_HEAD,
+    rows: tableRows(lines),
+    totals: totalRows(totals(lines, quote.vatMode), 'Totaalprijs'),
+    vatText: VAT_TEXT[quote.vatMode] || '',
+    payment: null,
+    closing: ['Dit is een offerte, geen factuur: je hoeft nu niets te betalen.', 'Voor akkoord (naam, datum en handtekening):'],
+    footer: '',
   };
 }
 
@@ -540,7 +649,7 @@ export function defaultState() {
       lastBackup: null,
       welcomed: false,
     },
-    clients: [], tasks: [], visits: [], invoices: [],
+    clients: [], tasks: [], visits: [], invoices: [], quotes: [],
     draft: null, timer: null, rain: null,
   };
 }
@@ -582,6 +691,7 @@ export function normalizeState(raw) {
     return out;
   };
   s.tasks = s.tasks.filter(isObj).map((t) => keepRate(fill(TASK, t), t));
+  s.quotes = s.quotes.filter(isObj).map((q) => ({ ...q, lines: Array.isArray(q.lines) ? q.lines.filter(isObj) : [] }));
   s.visits = s.visits.filter(isObj).map((v) => {
     const out = fill(makeVisit({ id: '' }), v);
     out.photos = { before: out.photos.before || [], after: out.photos.after || [] };
@@ -604,6 +714,9 @@ export function readBackup(data) {
     && isObj(i.company) && isObj(i.client) && Array.isArray(i.workDates) && Array.isArray(i.visitIds)
     && isDate(i.date) && Number.isInteger(i.totalCents))) fail('factuur beschadigd');
   if (!s.visits.every((v) => isDate(v.date))) fail('planning beschadigd');
+  // Back-ups from before the offertes have none.
+  if (s.quotes !== undefined && !(Array.isArray(s.quotes) && s.quotes.every((q) => isObj(q) && typeof q.id === 'string'
+    && typeof q.number === 'string' && Array.isArray(q.lines)))) fail('offerte beschadigd');
   const photos = isObj(data.photos) ? data.photos : {};
   if (!Object.values(photos).every((p) => typeof p === 'string' && /^data:image\/(png|jpeg);base64,/.test(p))) fail('foto beschadigd');
   return { state: normalizeState(s), photos };
@@ -619,12 +732,12 @@ export function addExampleData(state, today) {
       iban: 'BE68 5390 0754 7034', bic: '', phone: '0470 00 00 00', email: 'info@voorbeeld.be', example: true,
     };
   }
-  if (!s.materials.length) {
-    s.materials = [
-      { id: newId('m'), name: 'Meststof', unit: 'zak', priceCents: 2400 },
-      { id: newId('m'), name: 'Groenafval afvoeren', unit: 'aanhanger', priceCents: 3500 },
-      { id: newId('m'), name: 'Boomschors', unit: 'zak', priceCents: 800 },
-    ];
+  if (!pricedMaterials(state).length) {
+    for (const [name, unit, priceCents] of [['Meststof', 'zak', 2400], ['Groenafval afvoeren', 'aanhanger', 3500], ['Boomschors', 'zak', 800]]) {
+      const known = s.materials.find((m) => sameName(m.name, name) && m.unit === unit);
+      if (known) known.priceCents = priceCents;
+      else s.materials.push({ id: newId('m'), name, unit, priceCents });
+    }
   }
   const all = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
   const mon = startOfWeek(today);

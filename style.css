@@ -19,7 +19,9 @@ html, body { margin: 0; height: 100%; }
 body { background: #dde2da; color: var(--text); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 #app { max-width: 480px; margin: 0 auto; height: 100vh; height: 100dvh; display: flex; flex-direction: column; background: var(--bg); position: relative; }
 
-.top { background: var(--green); color: #fff; padding: calc(16px + env(safe-area-inset-top)) 20px 14px; }
+.top { position: relative; background: var(--green); color: #fff; padding: calc(16px + env(safe-area-inset-top)) 64px 14px 20px; }
+.gear { position: absolute; right: 8px; bottom: 8px; width: 48px; height: 48px; display: flex; align-items: center; justify-content: center; color: inherit; border-radius: 12px; }
+.gear[aria-current] { background: #ffffff26; }
 .kicker { font-size: 13px; color: #c9dccd; min-height: 1.4em; }
 h1 { margin: 0; font-family: var(--title-font); font-size: 24px; overflow-wrap: anywhere; }
 h2 { margin: 4px 0 0; font-size: 16px; }
@@ -30,8 +32,9 @@ main { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; f
 main > * { flex: none; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
 
-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: #fff; border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+nav { display: grid; grid-template-columns: repeat(5, auto); background: #fff; border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
 nav a { min-height: 60px; display: flex; align-items: center; justify-content: center; font-size: 13px; text-decoration: none; color: var(--muted); }
+nav a[data-tab="instellingen"] { display: none; }
 nav a[aria-current] { font-weight: 700; color: var(--green); box-shadow: inset 0 3px 0 var(--green); }
 
 .card { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 8px; color: var(--text); text-decoration: none; }
@@ -83,6 +86,9 @@ button:disabled { opacity: .55; cursor: default; }
 #main .item input.qty { width: 70px; flex: none; text-align: center; padding: 0 4px; }
 .material { display: flex; flex-direction: column; gap: 4px; }
 .two { display: grid; grid-template-columns: 1.6fr 1fr; gap: 8px; align-items: end; }
+.two.even { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.add-lines > * { flex: 1 1 130px; white-space: nowrap; }
+.sign { height: 56px; border-bottom: 1px solid var(--line-2); }
 dialog .item input.qty { width: 80px; flex: none; text-align: center; }
 .total { font-weight: 700; font-size: 17px; }
 .big { font-family: var(--title-font); font-size: 28px; font-weight: 700; margin: 0 auto; }
@@ -167,9 +173,12 @@ dialog h2 { margin: 0; font-size: 19px; }
   #app { max-width: none; display: grid; grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "nav top" "nav main"; }
 
   nav { grid-area: nav; display: flex; flex-direction: column; gap: 4px; padding: 16px 12px; min-height: 0; overflow-y: auto; background: var(--green); border: 0; }
+  .gear, nav a[data-tab="instellingen"] { order: 1; }
+  .gear { display: none; }
   .brand { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 4px 10px 16px; color: #fff; font-family: var(--title-font); font-size: 18px; overflow-wrap: anywhere; }
   .brand img { max-width: 100%; max-height: 64px; background: #fff; border-radius: 8px; padding: 4px; }
   .brand #app-logo { width: 100%; max-height: none; background: none; border-radius: 0; padding: 0; }
+  nav a[data-tab="instellingen"] { display: flex; }
   nav a { min-height: 46px; justify-content: flex-start; padding: 0 12px; border-radius: 10px; font-size: 15px; color: #c9dccd; }
   nav a:hover { background: #ffffff14; }
   nav a[aria-current] { color: #fff; background: #ffffff26; box-shadow: none; }
@@ -187,8 +196,8 @@ dialog h2 { margin: 0; font-size: 19px; }
 
   .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
   .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-  .view-concept .cols { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
-  .view-concept .col:last-child { position: sticky; top: 0; }
+  .view-concept .cols, .view-offertebewerk .cols { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  .view-concept .col:last-child, .view-offertebewerk .col:last-child { position: sticky; top: 0; }
 
   main > .card { max-width: 640px; }
   .plan-bar { flex-direction: row; flex-wrap: wrap; gap: 16px; }
@@ -236,8 +245,8 @@ dialog h2 { margin: 0; font-size: 19px; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; align-items: start; }
 
   .photos figure img { max-width: 420px; }
-  .view-factuur > .a4 { max-width: 800px; flex: none; padding: 32px; font-size: 14px; }
-  .view-factuur > .no-print { max-width: 800px; }
+  .view-factuur > .a4, .view-offerte > .a4 { max-width: 800px; flex: none; padding: 32px; font-size: 14px; }
+  .view-factuur > .no-print, .view-offerte > .no-print { max-width: 800px; }
 }
 
 /* Small laptops and tablets: keep the seven day columns readable. */
@@ -254,10 +263,10 @@ dialog h2 { margin: 0; font-size: 19px; }
 
 /* Invoice beside its actions once there is room for a readable page. */
 @media screen and (min-width: 1150px) {
-  main.view-factuur { display: grid; grid-template-columns: minmax(0, 800px) minmax(260px, 340px); grid-template-rows: auto auto auto auto 1fr; align-content: start; align-items: start; }
-  main.view-factuur > .back { grid-column: 1 / -1; justify-self: start; }
-  main.view-factuur > .a4 { grid-column: 1; grid-row: 2 / span 4; }
-  main.view-factuur > .no-print { grid-column: 2; }
+  main.view-factuur, main.view-offerte { display: grid; grid-template-columns: minmax(0, 800px) minmax(260px, 340px); grid-template-rows: auto auto auto auto 1fr; align-content: start; align-items: start; }
+  main.view-offerte > .back , main.view-factuur > .back { grid-column: 1 / -1; justify-self: start; }
+  main.view-offerte > .a4 , main.view-factuur > .a4 { grid-column: 1; grid-row: 2 / span 4; }
+  main.view-offerte > .no-print , main.view-factuur > .no-print { grid-column: 2; }
 }
 
 @media print {
