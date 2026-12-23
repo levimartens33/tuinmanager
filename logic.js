@@ -147,6 +147,7 @@ export function generateVisits(state, today, until) {
       if (known.has(key)) continue;
       known.add(key);
       state.visits.push(makeVisit({
+        ...(task.staff?.length ? { staff: [...task.staff] } : {}),
         id: `v_${task.id}_${slot}`, taskId: task.id, slot, date: slot, clientId: task.clientId,
         desc: task.desc, hours: task.hours, billing: task.billing, priceCents: task.priceCents,
         checklist: checklistFor(task),
@@ -244,11 +245,52 @@ export const timerMinutes = (ms) => (ms < 60000 ? 0 : Math.ceil(ms / 900000) * 1
  * Work that was not planned: a finished werkbon by the hour, at the client's rate, ready to invoice.
  * materials: [{ name, unit, qty, priceCents }].
  */
-export function loggedVisit({ clientId, date, hours, desc, materials = [] }) {
+export function loggedVisit({ clientId, date, hours, desc, materials = [], staff = [] }) {
   return makeVisit({
+    ...(staff.length ? { staff } : {}),
     clientId, date, hours, desc, materials,
     billing: 'hourly', priceCents: null, minutes: Math.round(hours * 60), status: 'done', touched: true,
   });
+}
+
+/* ---------- staff ---------- */
+
+// Who is on a task or werkbon is a list of ids under `staff`; no field means nobody in particular.
+// It says nothing about hours or money. A removed person stays on record, so old werkbonnen keep the name.
+export const STAFF_COLORS = [
+  ['#2f6fb0', 'Blauw'], ['#b4531d', 'Oranje'], ['#7a3fa0', 'Paars'], ['#b02a5b', 'Roze'], ['#0f7c78', 'Turkoois'], ['#6b6f1a', 'Olijf'],
+];
+
+const byStaffName = (a, b) => a.name.localeCompare(b.name, 'nl');
+export const listedStaff = (state) => state.staff.filter((p) => !p.removed).sort(byStaffName);
+export const activeStaff = (state) => listedStaff(state).filter((p) => p.active);
+export const staffOn = (state, item) => (item.staff || []).map((id) => state.staff.find((p) => p.id === id)).filter(Boolean)
+  .sort(byStaffName);
+export const sameStaff = (a = [], b = []) => a.length === b.length && a.every((id) => b.includes(id));
+
+/** Takes someone off all recurring tasks and unfinished jobs. Finished werkbonnen keep them. */
+export function unassignStaff(state, staffId) {
+  for (const item of [...state.tasks, ...state.visits.filter((v) => v.status === 'open')]) {
+    if (item.staff?.includes(staffId)) item.staff = item.staff.filter((id) => id !== staffId);
+  }
+}
+
+export function removeStaff(state, staffId) {
+  const person = state.staff.find((p) => p.id === staffId);
+  if (!person) return;
+  unassignStaff(state, staffId);
+  Object.assign(person, { removed: true, active: false, phone: '' });
+}
+
+/**
+ * Call before the task takes its new staff: upcoming jobs that were moved or edited follow too,
+ * unless someone else was put on that one job.
+ */
+export function followTaskStaff(state, task, staff, today) {
+  for (const v of state.visits) {
+    if (v.taskId === task.id && v.status === 'open' && v.touched && v.date >= today && sameStaff(v.staff, task.staff)
+      && !sameStaff(v.staff, staff)) v.staff = [...staff];
+  }
 }
 
 /* ---------- money ---------- */
@@ -813,7 +855,7 @@ export function defaultState() {
       lastBackup: null,
       welcomed: false,
     },
-    clients: [], tasks: [], visits: [], invoices: [], quotes: [],
+    clients: [], tasks: [], visits: [], invoices: [], quotes: [], staff: [],
     draft: null, timer: null, rain: null,
   };
 }
@@ -837,6 +879,16 @@ function fill(def, raw) {
 const CLIENT = { id: '', name: '', contact: '', street: '', zip: '', city: '', phone: '', email: '', vat: '', notes: '', archived: false, rateCents: null, materialPrices: {} };
 const TASK = { id: '', clientId: '', desc: '', freq: 'w2', months: [], start: '', end: '', since: '', hours: 1, billing: 'fixed', priceCents: 0, checklist: [] };
 
+const STAFF = { id: '', name: '', phone: '', color: '', active: true, removed: false };
+
+// Only kept when it is a list of ids; absent stays absent.
+function cleanStaff(item) {
+  if (item.staff === undefined) return item;
+  if (!Array.isArray(item.staff)) delete item.staff;
+  else item.staff = item.staff.filter((id) => typeof id === 'string');
+  return item;
+}
+
 export function normalizeState(raw) {
   const base = defaultState();
   const s = fill(base, raw);
@@ -854,12 +906,13 @@ export function normalizeState(raw) {
     if (raw.priceCents === null && out.billing === 'hourly') out.priceCents = null;
     return out;
   };
-  s.tasks = s.tasks.filter(isObj).map((t) => keepRate(fill(TASK, t), t));
+  s.tasks = s.tasks.filter(isObj).map((t) => cleanStaff(keepRate(fill(TASK, t), t)));
+  s.staff = s.staff.filter((p) => isObj(p) && typeof p.id === 'string').map((p) => fill(STAFF, p));
   s.quotes = s.quotes.filter(isObj).map((q) => ({ ...q, lines: Array.isArray(q.lines) ? q.lines.filter(isObj) : [] }));
   s.visits = s.visits.filter(isObj).map((v) => {
     const out = fill(makeVisit({ id: '' }), v);
     out.photos = { before: out.photos.before || [], after: out.photos.after || [] };
-    return keepRate(out, v);
+    return cleanStaff(keepRate(out, v));
   });
   return s;
 }
@@ -883,6 +936,9 @@ export function readBackup(data) {
   // Back-ups from before the offertes have none.
   if (s.quotes !== undefined && !(Array.isArray(s.quotes) && s.quotes.every((q) => isObj(q) && typeof q.id === 'string'
     && typeof q.number === 'string' && Array.isArray(q.lines)))) fail('offerte beschadigd');
+  // Nor any staff.
+  if (s.staff !== undefined && !(Array.isArray(s.staff) && s.staff.every((p) => isObj(p) && typeof p.id === 'string'
+    && typeof p.name === 'string'))) fail('personeel beschadigd');
   const photos = isObj(data.photos) ? data.photos : {};
   if (!Object.values(photos).every((p) => typeof p === 'string' && /^data:image\/(png|jpeg);base64,/.test(p))) fail('foto beschadigd');
   return { state: normalizeState(s), photos };
@@ -967,8 +1023,16 @@ export function demoState(today) {
   fromWork('demo-v6', a, -9, 'Snoeiwerk', day(-6), { sent: day(-5) });
   fromWork('demo-v7', b, -35, 'Winterklaar maken', day(-30), { sent: day(-29) });
   fromWork('demo-v8', c, -40, 'Gazon bemesten', day(-38), { sent: day(-38), paid: day(-25) });
+  state.staff = [['Jef', 0], ['Noor', 1], ['Sam', 2]]
+    .map(([name, color], i) => ({ id: `demo-p${i + 1}`, name, phone: `0470 11 11 1${i + 1}`, color: STAFF_COLORS[color][0], active: true, removed: false }));
+  const crew = {
+    'demo-v1': ['demo-p3'], 'demo-v2': ['demo-p1'], 'demo-v3': ['demo-p1', 'demo-p2'], 'demo-v4': ['demo-p2'],
+    'demo-v5': ['demo-p3'], 'demo-v6': ['demo-p1'], 'demo-v7': ['demo-p2', 'demo-p3'],
+  };
   const boundary = offer(b, 'Boomstronk uitfrezen', '380', accepted);
   markQuoteSent(boundary, day(-11));
   bill(makeQuoteDraft(state, boundary.id, [], today), day(-1), {});
+  work('demo-v9', d, 0, 'Borders wieden', { hours: 2 });
+  for (const v of state.visits) if (crew[v.id]) v.staff = [...crew[v.id]];
   return state;
 }
