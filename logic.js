@@ -436,6 +436,9 @@ export function openParts(state, visit) {
 /** Done, with something left to invoice. */
 export const isBillable = (state, visit) => visit.status === 'done' && openParts(state, visit).length > 0;
 
+/** Finished and entirely on an invoice: the invoice has taken over from the werkbon. */
+export const isClosed = (state, visit) => visit.status === 'done' && !isBillable(state, visit);
+
 export const billableVisits = (state) =>
   state.visits.filter((v) => isBillable(state, v)).sort((a, b) => a.date.localeCompare(b.date));
 
@@ -505,6 +508,14 @@ export function makeDraft(state, clientId, visitIds, today) {
     vatMode: state.settings.vatMode,
     lines: visits.length ? linesFromVisits(state, visits) : [{ desc: '', qty: '1', unit: 'stuk', price: '' }],
   };
+}
+
+/** A draft that puts everything still open on a werkbon on an invoice for nothing. */
+export function makeFreeDraft(state, visitId, today) {
+  const visit = state.visits.find((v) => v.id === visitId);
+  const draft = makeDraft(state, visit.clientId, [visitId], today);
+  for (const line of draft.lines) line.price = '0';
+  return draft;
 }
 
 /* ---------- offertes ---------- */
@@ -637,6 +648,8 @@ export function finaliseInvoice(state, draft) {
     paid: null,
     ...(quote ? { quoteId: quote.id, quoteNumber: quote.number } : {}),
   };
+  // Nothing to collect, so it never shows up as unpaid.
+  if (!invoice.totalCents) invoice.paid = invoice.date;
   if (quote) quote.invoiceId = invoice.id;
   if (proef) settings.proefNext = seq + 1;
   else settings.counters[year] = seq + 1;
@@ -681,7 +694,7 @@ export function invoiceText(inv) {
     totals: totalRows(inv, 'Te betalen'),
     vatText: VAT_TEXT[inv.vatMode] || '',
     payment: {
-      before: `Gelieve ${euro(inv.totalCents)} te betalen voor ${fmtDate(inv.dueDate)}${c.iban ? ` op ${c.iban}` : ''} met vermelding van de gestructureerde mededeling `,
+      before: !inv.totalCents ? 'Niets te betalen. Mededeling: ' : `Gelieve ${euro(inv.totalCents)} te betalen voor ${fmtDate(inv.dueDate)}${c.iban ? ` op ${c.iban}` : ''} met vermelding van de gestructureerde mededeling `,
       ogm: inv.ogm,
     },
     footer: inv.footer || '',

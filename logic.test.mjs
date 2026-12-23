@@ -540,3 +540,16 @@ test('partial invoices survive a back-up, and proef ones let go when proefmodus 
   s.settings.proef = false;
   assert.deepEqual(rest(s), [['work', 3], ['Compost', 4]]);
 });
+
+test('a werkbon closes once all of it is on an invoice, also for nothing', () => {
+  const s = hoursState();
+  assert.equal(L.isClosed(s, s.visits[0]), false);
+  const draft = L.makeDraft(s, 'c1', ['w1'], '2027-04-06');
+  draft.lines.splice(1, 1);
+  bill(s, draft);
+  assert.equal(L.isClosed(s, s.visits[0]), false);
+  const free = bill(s, L.makeFreeDraft(s, 'w1', '2027-04-07'));
+  assert.deepEqual([free.totalCents, free.paid], [0, '2027-04-07']);
+  assert.match(L.invoiceText(free).payment.before, /^Niets te betalen/);
+  assert.equal(L.isClosed(s, s.visits[0]), true);
+});
