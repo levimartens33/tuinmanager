@@ -352,7 +352,7 @@ function visitCard(v) {
       h('span', { class: 'muted' }, v.desc),
       who(v),
       h('span', { class: 'muted' }, [c?.city, overdue ? `gepland ${L.fmtDay(v.date)}` : null].filter(Boolean).join(' · '))),
-    running ? badge('Klok loopt', 'warn') : L.isClosed(state, v) ? badge('Afgesloten') : v.status === 'done' ? badge('Klaar', 'ok') : overdue ? badge('Te laat', 'warn') : badge('Open'));
+    running ? badge('Klok loopt', 'warn') : L.isClosed(state, v) ? badge('Afgesloten') : v.status === 'done' ? badge('Klaar', 'ok') : overdue ? badge('Te laat', 'warn') : null);
 }
 
 /** One quiet line: it stays until there is a recent back-up. */
@@ -466,7 +466,7 @@ function viewPlanning() {
       periodPicker(),
       btn('›', shift(1), 'btn', { 'aria-label': 'Volgende' }),
       btn('Vandaag', () => { planDate = today; selectedVisit = null; render(); })));
-  return { title: 'Planning', kicker: view.kicker, nodes: [bar, filter, view.nodes] };
+  return { title: 'Planning', kicker: state.settings.proef ? 'Proefmodus' : '', nodes: [bar, filter, view.nodes] };
 }
 
 /** Shown once there are staff. Also resets a filter on someone who is gone. */
@@ -504,9 +504,7 @@ function dayView() {
   const empty = h('div', { class: 'empty' },
     h('p', null, h('strong', null, `Geen afspraken ${name}.`)),
     next.length ? [h('p', { class: 'muted' }, 'Eerstvolgende:'), next.map((v) => visitLine(v, `${L.fmtDay(v.date)} · ${v.desc}`))] : null);
-  const kicker = `${L.DAY_LONG[L.weekday(planDate)]} ${L.fmtDayYear(planDate).slice(3)}${state.settings.proef ? ' · proefmodus' : ''}`;
   return {
-    kicker,
     nodes: [
       running && running.date !== today && isToday ? h('a', { class: 'note', href: `#bon/${running.id}` }, `De klok loopt nog bij ${clientName(running.clientId)}.`) : null,
       isToday ? rainPanel() : null,
@@ -624,7 +622,7 @@ function selectedPanel(from, to) {
 function calendarDay(date, i, visits, hours) {
   return dropTarget(h('section', { class: `day${date === today ? ' today' : ''}`, 'aria-label': `${L.DAY_LONG[i]} ${L.fmtDay(date).slice(3)}` },
     h('h2', null, h('button', { type: 'button', class: 'day-open', onclick: () => openDay(date) },
-      L.DAY_LONG[i], h('span', { class: 'muted' }, L.fmtDay(date).slice(3)))),
+      L.DAY_LONG[i], h('span', { class: 'muted' }, `${L.fmtDay(date).slice(3)}${date === today ? ' · vandaag' : ''}`))),
     h('span', { class: hours > 8 ? 'load full' : 'load' }, hours ? `${L.decStr(hours)} u${hours > 8 ? ' · te vol' : ''}` : 'vrij'),
     visits.map((v) => calendarCard(v)),
     btn('+ klus', () => jobDialog({ date }), 'btn link', { 'aria-label': `Klus toevoegen op ${L.fmtDay(date)}` })), date);
@@ -644,24 +642,22 @@ function weekView() {
     // An empty day takes one line.
     if (!visits.length) {
       return h('section', { class: `card free${date === today ? ' today' : ''}` },
-        h('h2', null, h('button', { type: 'button', class: 'day-open', onclick: () => openDay(date) }, `${L.DAY_LONG[i]} ${L.fmtDay(date).slice(3)}`)),
+        h('h2', null, h('button', { type: 'button', class: 'day-open', onclick: () => openDay(date) }, `${L.DAY_LONG[i]} ${L.fmtDay(date).slice(3)}`), date === today ? ' · vandaag' : null),
         h('span', { class: 'load' }, 'vrij'),
         btn('+ klus', () => jobDialog({ date }), 'btn link', { 'aria-label': `Klus toevoegen op ${L.fmtDay(date)}` }));
     }
     return h('section', { class: `card${date === today ? ' today' : ''}` },
       h('div', { class: 'between' },
-        h('h2', null, h('button', { type: 'button', class: 'day-open', onclick: () => openDay(date) }, `${L.DAY_LONG[i]} ${L.fmtDay(date).slice(3)}`)),
+        h('h2', null, h('button', { type: 'button', class: 'day-open', onclick: () => openDay(date) }, `${L.DAY_LONG[i]} ${L.fmtDay(date).slice(3)}`), date === today ? ' · vandaag' : null),
         h('span', { class: hours > 8 ? 'load full' : 'load' }, hours ? `${L.decStr(hours)} u${hours > 8 ? ' · te vol' : ''}` : 'vrij')),
       visits.map(weekVisit),
       btn('+ klus', () => jobDialog({ date }), 'btn link', { 'aria-label': `Klus toevoegen op ${L.fmtDay(date)}` }));
   });
   return {
-    kicker: `${L.fmtDay(start)} tot ${L.fmtDayYear(end)}`,
     nodes: wide.matches ? [
-      muted('Sleep een klus naar een andere dag, of klik erop voor meer opties.'),
       selectedPanel(start, end),
       h('div', { class: 'calendar' }, days),
-    ] : [muted('Tik op een klus om ze te verplaatsen.'), days],
+    ] : days,
   };
 }
 
@@ -695,9 +691,8 @@ function monthView() {
   ensureVisits(last);
   const month = planDate.slice(0, 7);
   return {
-    kicker: `${L.MONTH_LONG[Number(planDate.slice(5, 7)) - 1]} ${planDate.slice(0, 4)}`,
     nodes: [
-      wide.matches ? [muted('Sleep een klus naar een andere dag. Klik op een dagnummer voor de dag.'), selectedPanel(first, last)] : null,
+      wide.matches ? selectedPanel(first, last) : null,
       h('div', { class: 'month' },
         L.DAY_NAMES.map((d) => h('div', { class: 'mhead' }, d)),
         weeks.flat().map((date) => monthCell(date, date.startsWith(month)))),
@@ -1077,7 +1072,7 @@ function viewClient(id) {
   const where = address(client);
   return {
     title: client.name,
-    kicker: client.archived ? 'Gearchiveerde klant' : 'Klant',
+    kicker: client.archived ? 'Gearchiveerde klant' : '',
     nodes: [
       backLink('klanten', 'Klanten'),
       columns([card(
@@ -1563,7 +1558,7 @@ function viewWorkOrder(id) {
   const checks = card(
     h('h2', null, 'Gedaan'),
     v.checklist.map((c, i) => h('div', { class: 'item' },
-      btn(`${c.done ? '✓' : '○'} ${c.text}`, () => change(() => { c.done = !c.done; }), `chip grow${c.done ? ' on' : ''}`, { 'aria-pressed': String(c.done), disabled: locked }),
+      btn(c.text, () => change(() => { c.done = !c.done; }), `chip tick grow${c.done ? ' on' : ''}`, { 'aria-pressed': String(c.done), disabled: locked }),
       locked ? null : btn('×', () => change(() => v.checklist.splice(i, 1)), 'btn step', { 'aria-label': `${c.text} verwijderen` }))),
     locked ? null : h('div', { class: 'item' }, newCheck, btn('Toevoegen', addCheck)));
 
@@ -1668,7 +1663,6 @@ function viewWorkOrder(id) {
     kicker: `Werkbon · ${v.desc} · ${L.fmtDayYear(v.date)}`,
     nodes: [
       backLink(bonFrom, bonFrom === 'planning' ? 'Planning' : 'Werkbonnen'),
-      muted('Werkbon: wat je echt gedaan hebt. Een prijs vooraf voorstellen doe je met een offerte.'),
       chain([
         quote ? [`offerte/${quote.id}`, `Offerte ${quote.number}`] : null,
         [null, 'Deze werkbon'],
@@ -1772,7 +1766,7 @@ function docRow({ href, title, sub, amount, badges, links = [], action, remind }
     h('a', { class: 'doc-main', href: `#${href}` }, h('strong', null, title), h('span', { class: 'muted' }, sub)),
     h('span', { class: 'doc-amount' }, amount),
     h('span', { class: 'doc-badges' }, badges),
-    links.length ? h('span', { class: 'doc-links' }, links.map(([route, label]) => h('a', { href: `#${route}` }, `${label} →`))) : null,
+    links.length ? h('span', { class: 'doc-links' }, links.map(([route, label]) => h('a', { href: `#${route}` }, label))) : null,
     action || remind ? h('span', { class: 'doc-actions' },
       remind ? btn('Herinner', remind, 'btn') : null,
       action ? btn(action[0], action[1], 'btn') : null) : null);
@@ -1853,7 +1847,7 @@ function billVisit(v) {
   ]);
 }
 
-const draftNote = () => (state.draft ? h('a', { class: 'note', href: '#concept' }, `Concept voor ${clientName(state.draft.clientId)}: verder afwerken →`) : null);
+const draftNote = () => (state.draft ? h('a', { class: 'note', href: '#concept' }, `Concept voor ${clientName(state.draft.clientId)}: verder afwerken`) : null);
 
 const sentence = (...parts) => parts.filter(Boolean).join(' · ');
 
@@ -1865,7 +1859,7 @@ function visitRow(v) {
   const billable = done && L.isBillable(state, v);
   let status;
   if (state.timer?.visitId === v.id) status = badge('Klok loopt', 'warn');
-  else if (!done) status = v.date < today ? badge('Te laat', 'warn') : badge(v.date > today ? 'Gepland' : 'Open');
+  else if (!done) status = v.date < today ? badge('Te laat', 'warn') : v.date > today ? badge('Gepland') : null;
   else if (billable) status = badge(invoices.length ? 'Deels gefactureerd' : 'Te factureren', 'warn');
   else status = badge('Afgesloten', 'ok');
   let amount = '';
@@ -1894,7 +1888,6 @@ function viewWorkOrders() {
     .sort((a, b) => b.date.localeCompare(a.date));
   return {
     title: 'Opvolging',
-    kicker: 'Werkbonnen: wat je echt gedaan hebt',
     nodes: followUp({
       view: 'werkbonnen',
       create: btn('+ Uren noteren', () => hoursDialog({ clientId: followClient || undefined }), 'btn primary'),
@@ -1963,8 +1956,8 @@ function viewInvoices() {
       create: btn('+ Losse factuur', manualInvoice, 'btn primary'),
       empty: 'Nog geen facturen.',
       extra: [
-        billable ? h('a', { class: 'pending', href: '#werkbonnen' }, `${billable === 1 ? '1 werkbon' : `${billable} werkbonnen`} nog te factureren →`) : null,
-        quotes ? h('a', { class: 'pending', href: '#offertes' }, `${quotes === 1 ? '1 offerte met akkoord' : `${quotes} offertes met akkoord`} nog te factureren →`) : null,
+        billable ? h('a', { class: 'pending', href: '#werkbonnen' }, `${billable === 1 ? '1 werkbon' : `${billable} werkbonnen`} nog te factureren`) : null,
+        quotes ? h('a', { class: 'pending', href: '#offertes' }, `${quotes === 1 ? '1 offerte met akkoord' : `${quotes} offertes met akkoord`} nog te factureren`) : null,
       ],
       groups: [
         { key: 'overdue', title: 'Vervallen, niet betaald', short: 'Vervallen', rows: rows('overdue') },
@@ -2281,7 +2274,7 @@ function quoteDialog(clientId) {
   const client = select([['', 'Kies een klant'], ...clients.map((c) => [c.id, c.name])], clientId || (clients.length === 1 ? clients[0].id : ''));
   const title = input('', { placeholder: 'bv. Aanleg terras' });
   dialog('Nieuwe offerte', h('div', { class: 'stack' },
-    muted('Een prijsvoorstel vóór je aan het werk begint.'), field('Klant', client), field('Waarvoor?', title)), [
+    field('Klant', client), field('Waarvoor?', title)), [
     {
       label: 'Verder', cls: 'btn primary', run() {
         if (!clientById(client.value)) throw new Error('Kies een klant.');
@@ -2331,7 +2324,6 @@ function viewQuotes() {
   const rows = (step) => all.filter((q) => L.quoteStep(state, q, today) === step).map(quoteRow);
   return {
     title: 'Opvolging',
-    kicker: 'Offertes: prijsvoorstel vóór het werk',
     nodes: followUp({
       view: 'offertes',
       create: btn('+ Nieuwe offerte', () => quoteDialog(followClient || undefined), 'btn primary'),
@@ -2669,7 +2661,6 @@ function viewSettings() {
 
   return {
     title: 'Instellingen',
-    kicker: 'Gegevens en back-up',
     nodes: [
       columns([
       card(h('h2', null, 'Bedrijfsgegevens'),
