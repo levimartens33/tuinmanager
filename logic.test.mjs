@@ -553,3 +553,48 @@ test('a werkbon closes once all of it is on an invoice, also for nothing', () =>
   assert.match(L.invoiceText(free).payment.before, /^Niets te betalen/);
   assert.equal(L.isClosed(s, s.visits[0]), true);
 });
+
+/* ---------- werkbonnen linked to an offerte ---------- */
+
+function quotedState() {
+  const s = hoursState();
+  const quote = L.newQuote(s, { clientId: 'c1', title: 'Haag', today: '2027-04-01' });
+  Object.assign(quote, { status: 'accepted', lines: [{ desc: 'Haag', qty: '1', unit: 'stuk', price: '900' }] });
+  s.quotes.push(quote);
+  return { s, quote };
+}
+
+test('a werkbon linked to an offerte cannot be charged on its own', () => {
+  const { s, quote } = quotedState();
+  assert.equal(L.linkQuote(s, s.visits[0], quote.id), true);
+  assert.equal(L.coveringQuote(s, s.visits[0]).id, quote.id);
+  assert.throws(() => bill(s, L.makeDraft(s, 'c1', ['w1'], '2027-04-06')), /hoort bij offerte/);
+  assert.equal(s.invoices.length, 0);
+  L.linkQuote(s, s.visits[0], null);
+  assert.equal(bill(s, L.makeDraft(s, 'c1', ['w1'], '2027-04-06')).visitIds.length, 1);
+  assert.equal(L.linkQuote(s, s.visits[0], quote.id), false);
+});
+
+test('invoicing an offerte also covers linked work that still has to happen', () => {
+  const { s, quote } = quotedState();
+  const planned = L.makeVisit({ id: 'w2', clientId: 'c1', desc: 'Haag', date: '2027-04-20', billing: 'hourly', priceCents: null, quoteId: quote.id });
+  s.visits.push(planned);
+  const invoice = bill(s, L.makeQuoteDraft(s, quote.id, [], '2027-04-06'));
+  assert.equal(invoice.subtotalCents, 90000);
+  assert.deepEqual([invoice.visitIds, invoice.workDates], [[], []]);
+  Object.assign(planned, { status: 'done', minutes: 120 });
+  assert.equal(L.isBillable(s, planned), false);
+  assert.deepEqual(L.visitsOfQuote(s, quote).map((v) => v.id), ['w2']);
+  assert.equal(L.quoteOfVisit(s, planned).id, quote.id);
+  // A proef invoice releases it again, still under the offerte.
+  s.settings.proef = false;
+  assert.equal(L.isBillable(s, planned), true);
+  assert.equal(L.coveringQuote(s, planned).id, quote.id);
+});
+
+test('the link to an offerte survives a back-up', () => {
+  const { s, quote } = quotedState();
+  L.linkQuote(s, s.visits[0], quote.id);
+  const restored = L.readBackup(JSON.parse(JSON.stringify({ app: 'tuinplanner', version: 1, state: s, photos: {} }))).state;
+  assert.equal(L.coveringQuote(restored, restored.visits[0]).id, quote.id);
+});
