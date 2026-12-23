@@ -288,8 +288,8 @@ async function connect(name, password) {
   }
 }
 
-const FIELD_NAMES = { desc: 'omschrijving', date: 'datum', hours: 'geplande uren', minutes: 'gewerkte tijd (min)', remarks: 'opmerkingen', name: 'naam', phone: 'telefoon', street: 'straat', city: 'gemeente', zip: 'postcode', notes: 'notities', priceCents: 'prijs (cent)', rateCents: 'uurtarief (cent)', status: 'status', done: 'afgevinkt', qty: 'aantal' };
-const shown = (x) => (x === null || x === '' ? '(leeg)' : typeof x === 'object' ? JSON.stringify(x).slice(0, 80) : String(x));
+const FIELD_NAMES = { desc: 'omschrijving', date: 'datum', hours: 'geplande uren', minutes: 'gewerkte tijd (min)', remarks: 'opmerkingen', name: 'naam', phone: 'telefoon', street: 'straat', city: 'gemeente', zip: 'postcode', notes: 'notities', priceCents: 'prijs (cent)', rateCents: 'uurtarief (cent)', status: 'status', done: 'afgevinkt', qty: 'aantal', signature: 'handtekening', reminded: 'herinnerd op' };
+const shown = (x) => (x === null || x === '' ? '(leeg)' : x.path && x.of ? `handtekening van ${x.name}` : typeof x === 'object' ? JSON.stringify(x).slice(0, 80) : String(x));
 
 function conflictSubject(key) {
   const [type, id] = key.split(':');
@@ -476,11 +476,11 @@ function render() {
   if (['offertes', 'werkbonnen', 'facturen'].includes(view)) followStep = view;
   const route = `${view}/${id || ''}`;
   const views = {
-    planning: viewPlanning, klanten: viewClients, klant: viewClient, werkbonnen: viewWorkOrders, bon: viewWorkOrder,
+    planning: viewPlanning, klanten: viewClients, klant: viewClient, werkbonnen: viewWorkOrders, bon: viewWorkOrder, bonblad: viewWorkOrderPaper,
     personeel: viewStaff, materiaal: viewMaterials, offertes: viewQuotes, offerte: viewQuote, offertebewerk: viewQuoteEdit, facturen: viewInvoices, concept: viewDraft, factuur: viewInvoice, instellingen: viewSettings,
   };
   const scroll = route === lastRoute ? $main.scrollTop : 0;
-  if (view === 'bon' && !lastRoute.startsWith('bon/')) bonFrom = lastRoute.startsWith('planning/') ? 'planning' : 'werkbonnen';
+  if (view === 'bon' && !/^bon(blad)?\//.test(lastRoute)) bonFrom = lastRoute.startsWith('planning/') ? 'planning' : 'werkbonnen';
   const page = (views[view] || viewPlanning)(id);
   $title.textContent = page.title;
   $kicker.textContent = page.kicker || '';
@@ -493,12 +493,12 @@ function render() {
   $main.scrollTop = scroll;
   lastRoute = route;
   const follow = 'opvolging';
-  const tab = { klant: 'klanten', bon: bonFrom === 'planning' ? 'planning' : follow, concept: follow, factuur: follow, offerte: follow, offertebewerk: follow, offertes: follow, werkbonnen: follow, facturen: follow }[view] || (views[view] ? view : 'planning');
+  const tab = { klant: 'klanten', bon: bonFrom === 'planning' ? 'planning' : follow, bonblad: bonFrom === 'planning' ? 'planning' : follow, concept: follow, factuur: follow, offerte: follow, offertebewerk: follow, offertes: follow, werkbonnen: follow, facturen: follow }[view] || (views[view] ? view : 'planning');
   for (const a of document.querySelectorAll('[data-tab]')) {
     if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
-  document.title = (view === 'factuur' || view === 'offerte') && page.docTitle ? page.docTitle : 'Tuinmanager';
+  document.title = ['factuur', 'offerte', 'bonblad'].includes(view) && page.docTitle ? page.docTitle : 'Tuinmanager';
 }
 
 /** Company name and logo above the desktop sidebar. */
@@ -1439,6 +1439,216 @@ function fileButton(label, attrs, onFile, cls = 'btn file') {
   return h('label', { class: cls }, label, el);
 }
 
+/* ---------- signatures ---------- */
+
+function svg(tag, attrs) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  return el;
+}
+
+function signatureImage(sig) {
+  const el = svg('svg', { class: 'signature', viewBox: `0 0 ${L.SIGN_WIDTH} ${L.SIGN_HEIGHT}`, role: 'img', 'aria-label': `Handtekening van ${sig.name}` });
+  for (const stroke of L.signatureStrokes(sig.path)) el.append(svg('polyline', { points: stroke.map((p) => p.join(',')).join(' ') }));
+  return el;
+}
+
+/** A field to sign with a finger, pen or mouse. */
+function signaturePad() {
+  const canvas = h('canvas', { class: 'sign-pad', width: String(L.SIGN_WIDTH), height: String(L.SIGN_HEIGHT), 'aria-label': 'Teken hier' });
+  const ctx = canvas.getContext('2d');
+  Object.assign(ctx, { lineWidth: 4, lineCap: 'round', lineJoin: 'round', strokeStyle: '#17201a' });
+  let strokes = [];
+  let active = null;
+  const point = (e) => {
+    const box = canvas.getBoundingClientRect();
+    const clamp = (n, max) => Math.round(Math.min(max, Math.max(0, n)));
+    return [clamp(((e.clientX - box.left) / box.width) * canvas.width, canvas.width), clamp(((e.clientY - box.top) / box.height) * canvas.height, canvas.height)];
+  };
+  const line = (a, b) => {
+    ctx.beginPath();
+    ctx.moveTo(...a);
+    ctx.lineTo(...b);
+    ctx.stroke();
+  };
+  canvas.addEventListener('pointerdown', (e) => {
+    // One finger at a time: a resting palm must not add lines.
+    if (active !== null || e.button > 0) return;
+    e.preventDefault();
+    active = e.pointerId;
+    canvas.setPointerCapture(e.pointerId);
+    strokes.push([point(e)]);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== active) return;
+    const stroke = strokes.at(-1);
+    const last = stroke.at(-1);
+    const next = point(e);
+    if (Math.hypot(next[0] - last[0], next[1] - last[1]) < 3) return;
+    stroke.push(next);
+    line(last, next);
+  });
+  const end = (e) => { if (e.pointerId === active) active = null; };
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', end);
+  const clear = () => {
+    strokes = [];
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  };
+  return { node: h('div', { class: 'stack' }, canvas, btn('Opnieuw tekenen', clear, 'btn link')), strokes: () => strokes };
+}
+
+/** The client signs here. `of` is what they see now; `apply` stores it if that did not change meanwhile. */
+function signDialog({ title, summary, name, of, current, apply }) {
+  const who = input(name);
+  const pad = signaturePad();
+  dialog(title, h('div', { class: 'stack' },
+    summary,
+    field('Naam van wie tekent', who),
+    h('span', { class: 'label' }, 'Handtekening'),
+    pad.node), [
+    {
+      label: 'Akkoord en bewaren', cls: 'btn primary', run() {
+        if (!who.value.trim()) throw new Error('Vul de naam in van wie tekent.');
+        if (!L.isDrawn(pad.strokes())) throw new Error('Zet eerst een handtekening in het vak.');
+        if (current() !== of) throw new Error('De gegevens zijn ondertussen gewijzigd. Sluit dit venster en kijk ze opnieuw na.');
+        update(() => apply({ name: who.value.trim(), date: today, path: L.signaturePath(pad.strokes()), of }));
+        toast('Handtekening bewaard.');
+      },
+    },
+    { label: 'Annuleren' },
+  ]);
+}
+
+function signQuoteDialog(quote) {
+  const doc = L.quoteText(state, quote);
+  const id = quote.id;
+  const find = () => state.quotes.find((q) => q.id === id);
+  signDialog({
+    title: 'Offerte ondertekenen',
+    summary: card(
+      h('strong', null, `${doc.title}${quote.title ? ` · ${quote.title}` : ''}`),
+      doc.rows.map(([desc, qty, , amount]) => h('div', { class: 'between' }, h('span', null, `${desc} (${qty})`), h('span', null, amount))),
+      doc.totals.map(([label, value], i) => h('div', { class: `between${i === doc.totals.length - 1 ? ' total' : ''}` }, h('span', null, label), h('span', null, value))),
+      muted('Met je handtekening ga je akkoord met deze offerte.')),
+    name: clientById(quote.clientId)?.contact || clientName(quote.clientId),
+    of: L.quoteContent(quote),
+    current: () => (find() ? L.quoteContent(find()) : ''),
+    apply: (signature) => L.signQuote(find(), signature),
+  });
+}
+
+function signVisitDialog(v) {
+  const doc = L.werkbonText(state, v);
+  const id = v.id;
+  signDialog({
+    title: 'Werkbon ondertekenen',
+    summary: card(
+      h('strong', null, `Werkbon ${L.fmtDayYear(v.date)}`),
+      doc.rows.map(([desc, qty]) => h('div', { class: 'between' }, h('span', null, desc), h('span', null, qty))),
+      muted('Met je handtekening bevestig je dat dit werk is uitgevoerd.')),
+    name: clientById(v.clientId)?.contact || clientName(v.clientId),
+    of: L.visitContent(v),
+    current: () => (visitById(id) ? L.visitContent(visitById(id)) : ''),
+    apply: (signature) => Object.assign(visitById(id), { signature, touched: true }),
+  });
+}
+
+/** What is stored under a document: the signature that holds, a warning for an outdated one, or a way to sign. */
+function signatureCard({ valid, stored, sign, remove }) {
+  if (valid) {
+    return card(h('h2', null, 'Handtekening'), signatureImage(valid), muted(`${valid.name}, ${L.fmtDate(valid.date)}`),
+      btn('Handtekening wissen', () => confirmDialog('Handtekening wissen?', `De handtekening van ${valid.name} verdwijnt.`, 'Wissen', () => update(remove), true), 'btn link'));
+  }
+  return [
+    stored ? h('div', { class: 'note warn' }, `Gewijzigd nadat ${stored.name} op ${L.fmtDate(stored.date)} tekende. Die handtekening telt niet meer en staat niet op de pdf.`) : null,
+    sign ? btn(stored ? 'Opnieuw laten tekenen' : 'Klant laten tekenen', sign) : null,
+  ];
+}
+
+const signedBadge = (valid, stored) => (valid ? badge('Getekend', 'ok') : stored ? badge('Opnieuw tekenen', 'warn') : null);
+
+/* ---------- reminders ---------- */
+
+/**
+ * A ready message for WhatsApp, text or mail. The app sends nothing itself: the gardener still presses send there.
+ * `mark` notes the date on the offerte or invoice as soon as one of these is opened.
+ */
+function reminderDialog({ client, message, note, mark }) {
+  const text = textarea(message.body, { rows: '10' });
+  const phone = L.phoneInfo(client?.phone);
+  const email = client?.email?.trim();
+  let open;
+  const done = () => {
+    open.close();
+    update(() => mark(today));
+    toast('Genoteerd als herinnerd. Verstuur het bericht zelf in de app die opengaat.');
+  };
+  const link = (label, cls, href, attrs = {}) => h('a', {
+    class: cls, href: href(), ...attrs,
+    onclick: (e) => {
+      if (inDemo()) { e.preventDefault(); return; }
+      e.currentTarget.href = href();
+      // After the browser has followed the link.
+      setTimeout(done, 0);
+    },
+  }, label);
+  const body = () => encodeURIComponent(text.value);
+  const actions = [];
+  if (phone?.mobile) {
+    actions.push(link('WhatsApp', 'btn primary', () => `https://wa.me/${phone.number}?text=${body()}`, { target: '_blank', rel: 'noopener noreferrer' }));
+    actions.push(link('Sms', 'btn', () => `sms:+${phone.number}?&body=${body()}`));
+  }
+  if (email) {
+    actions.push(link('Mail', phone?.mobile ? 'btn' : 'btn primary', () => `mailto:${encodeURIComponent(email).replace('%40', '@')}?subject=${encodeURIComponent(message.subject)}&body=${body()}`));
+  }
+  let problem = null;
+  if (!phone?.mobile) {
+    if (!client?.phone?.trim()) problem = 'Deze klant heeft geen gsm-nummer.';
+    else if (phone) problem = `${client.phone} is een vast nummer: daar kan geen WhatsApp of sms naartoe.`;
+    else problem = `Het nummer "${client.phone}" kan ik niet lezen. Schrijf een buitenlands nummer met + en landcode.`;
+    if (!email) problem += ' Vul op de klantfiche een gsm-nummer of e-mailadres in.';
+  }
+  open = dialog('Herinnering sturen', h('div', { class: 'stack' },
+    note ? h('div', { class: 'note' }, note) : null,
+    problem ? h('div', { class: 'note warn' }, problem) : muted(`Aan ${client.name}, ${client.phone}. Je verstuurt het bericht daarna zelf.`),
+    field('Bericht', text),
+    actions.length ? h('div', { class: 'row' }, actions) : null,
+    btn('Tekst kopiëren', () => navigator.clipboard.writeText(text.value).then(() => toast('Gekopieerd.'), () => toast('Kopiëren lukt niet. Selecteer de tekst zelf.')), 'btn link')),
+  [{ label: 'Sluiten' }]);
+}
+
+function remindQuote(quote) {
+  let message;
+  try {
+    message = L.quoteReminder(state, quote, today);
+  } catch (err) {
+    toast(err.message);
+    return;
+  }
+  const id = quote.id;
+  reminderDialog({ client: clientById(quote.clientId), message, mark: (date) => L.markReminded(state.quotes.find((q) => q.id === id), date) });
+}
+
+function remindInvoice(inv) {
+  const id = inv.id;
+  reminderDialog({
+    // The number and address as they are now, not as printed on the invoice.
+    client: clientById(inv.client.id),
+    message: L.invoiceReminder(inv),
+    note: inv.proef ? 'Dit is een proeffactuur. Stuur ze niet naar een echte klant.' : null,
+    mark: (date) => L.markReminded(state.invoices.find((i) => i.id === id), date),
+  });
+}
+
+/** The reminder button of a document, with the last time and a way to undo that mark. */
+function remindControl(date, remind, unmark) {
+  return [
+    btn('Herinnering sturen', remind),
+    date ? h('div', { class: 'between' }, muted(`Laatst herinnerd op ${L.fmtDate(date)}.`), btn('Toch niet herinnerd', unmark, 'btn link')) : null,
+  ];
+}
+
 /* ---------- Werkbon ---------- */
 
 /** Adds the running time to its visit. Does not save. */
@@ -1497,6 +1707,7 @@ function finishVisit(v, workDate) {
     quote
       ? { label: 'Factuur van offerte maken', cls: 'btn primary', run: () => { invoiceQuote(quote); return false; } }
       : { label: 'Factuur maken', cls: 'btn primary', run: () => { startDraft(v.clientId, [v.id]); } },
+    { label: 'Klant laten tekenen', run: () => { signVisitDialog(v); } },
     { label: 'Later factureren', run: () => { go('planning'); } },
   ]);
 }
@@ -1678,6 +1889,10 @@ function viewWorkOrder(id) {
       card(field('Opmerkingen', remarks), locked ? null : field('Uitgevoerd op', workDate, `Gepland op ${L.fmtDayYear(v.date)}.`)),
       summary,
       rest,
+      locked ? [
+        signatureCard({ valid: L.visitSignature(v), stored: v.signature, sign: () => signVisitDialog(v), remove: () => { delete v.signature; } }),
+        btn('Werkbon als pdf', () => go(`bonblad/${v.id}`)),
+      ] : v.signature ? h('div', { class: 'note warn' }, `${v.signature.name} tekende deze werkbon op ${L.fmtDate(v.signature.date)}. Wijzig je iets aan het werk, dan telt die handtekening niet meer.`) : null,
       !locked ? [
         btn('Werk is klaar', () => finishVisit(v, workDate.value), 'btn primary big-action'),
         btn('Deze beurt verwijderen', () => removeVisit(v, () => go(bonFrom)), 'btn danger'),
@@ -1689,13 +1904,33 @@ function viewWorkOrder(id) {
         open.length ? null : h('div', { class: 'note' }, 'Afgesloten: alles staat op een factuur.'),
         // Once something is invoiced the werkbon stays as it is.
         invoices.length ? null : [
-          btn('Werkbon heropenen', () => update(() => { v.status = 'open'; v.invoiceId = null; })),
+          // The day of the work stays filled in, so finishing again does not move it to today.
+          btn('Werkbon heropenen', () => update(() => { v.status = 'open'; v.invoiceId = null; v.workDate = v.date; })),
           btn('Werkbon verwijderen', () => removeVisit(v, () => go(bonFrom)), 'btn danger'),
         ],
         released ? h('a', { class: 'btn', href: `#factuur/${released.id}` }, 'Bekijk de factuur') : null,
       ],
       covering ? btn('Loskoppelen van offerte', () => update(() => L.linkQuote(state, v, null)), 'btn link') : null,
       ]),
+    ],
+  };
+}
+
+/** The printable werkbon of finished work, with the signature if there is one. */
+function viewWorkOrderPaper(id) {
+  const v = visitById(id);
+  if (!v || v.status !== 'done') return notFound('werkbonnen');
+  const doc = L.werkbonText(state, v);
+  return {
+    title: clientName(v.clientId),
+    kicker: `Werkbon · ${L.fmtDayYear(v.date)}`,
+    docTitle: `Werkbon ${v.date} ${clientName(v.clientId)}`,
+    nodes: [
+      backLink(`bon/${v.id}`, 'Werkbon'),
+      h('div', { class: 'stack no-print' },
+        signatureCard({ valid: L.visitSignature(v), stored: v.signature, sign: () => signVisitDialog(v), remove: () => { delete v.signature; } }),
+        pdfActions(doc, state.settings.logoId)),
+      paper(doc, state.settings.logoId),
     ],
   };
 }
@@ -1730,15 +1965,17 @@ function chain(steps) {
 
 /**
  * One document in a list, the same for all three.
- * { href, title, sub, amount, badges, links: [[route, label]], action: [label, run] }
+ * { href, title, sub, amount, badges, links: [[route, label]], action: [label, run], remind: run }
  */
-function docRow({ href, title, sub, amount, badges, links = [], action }) {
+function docRow({ href, title, sub, amount, badges, links = [], action, remind }) {
   return h('div', { class: 'doc' },
     h('a', { class: 'doc-main', href: `#${href}` }, h('strong', null, title), h('span', { class: 'muted' }, sub)),
     h('span', { class: 'doc-amount' }, amount),
     h('span', { class: 'doc-badges' }, badges),
     links.length ? h('span', { class: 'doc-links' }, links.map(([route, label]) => h('a', { href: `#${route}` }, `${label} →`))) : null,
-    action ? btn(action[0], action[1], 'btn doc-action') : null);
+    action || remind ? h('span', { class: 'doc-actions' },
+      remind ? btn('Herinner', remind, 'btn') : null,
+      action ? btn(action[0], action[1], 'btn') : null) : null);
 }
 
 /** Only clients with something to follow up. */
@@ -1840,7 +2077,7 @@ function visitRow(v) {
     title: clientName(v.clientId),
     sub: sentence(L.fmtDayYear(v.date), v.desc, whoText(v)),
     amount,
-    badges: status,
+    badges: [status, done ? signedBadge(L.visitSignature(v), v.signature) : null],
     links: [
       ...(quote ? [[`offerte/${quote.id}`, quote.number]] : []),
       ...invoices.map((i) => [`factuur/${i.id}`, i.number]),
@@ -1886,7 +2123,9 @@ function invoiceRow(i) {
     clientId: i.client.id,
     href: `factuur/${i.id}`,
     title: i.client.name,
-    sub: sentence(i.number, L.fmtDate(i.date), i.paid ? null : `vervalt ${L.fmtDate(i.dueDate)}`, origin.length ? null : 'losse factuur'),
+    sub: sentence(i.number, L.fmtDate(i.date), i.paid ? null : `vervalt ${L.fmtDate(i.dueDate)}`, origin.length ? null : 'losse factuur',
+      !i.paid && i.reminded ? `herinnerd ${L.fmtDate(i.reminded)}` : null),
+    remind: step === 'overdue' ? () => remindInvoice(i) : null,
     amount: L.euro(i.totalCents),
     badges: [invoiceStatus(i), i.proef ? badge('Proef') : null],
     links: origin,
@@ -2111,7 +2350,7 @@ function paper(doc, logoId) {
       doc.totals.map(([label, value], i) => row(label, value, i === doc.totals.length - 1 ? 'total' : ''))),
     doc.vatText ? h('p', null, doc.vatText) : null,
     doc.payment ? h('p', null, doc.payment.before, h('strong', null, doc.payment.ogm), '.')
-      : [doc.closing.map((x) => h('p', null, x)), h('div', { class: 'sign' })],
+      : [doc.closing.map((x) => h('p', null, x)), h('div', { class: 'sign' }, doc.signature ? signatureImage(doc.signature) : null)],
     doc.footer ? h('p', { class: 'pre footer' }, doc.footer) : null);
 }
 
@@ -2205,6 +2444,7 @@ function viewInvoice(id) {
       h('div', { class: 'stack no-print' },
         pdfActions(L.invoiceText(inv), inv.company.logoId, () => setInvoiceSent(inv, true)),
         sentControl(inv.sent, (sent) => setInvoiceSent(inv, sent)),
+        L.canRemindInvoice(inv, today) ? remindControl(inv.reminded, () => remindInvoice(inv), () => update(() => L.markReminded(inv, null))) : null,
         btn(inv.paid ? 'Toch niet betaald' : 'Markeer als betaald', () => update(() => { inv.paid = inv.paid ? null : today; })),
         inv.paid ? muted(`Betaald gemarkeerd op ${L.fmtDate(inv.paid)}.`) : null),
       paper(L.invoiceText(inv), inv.company.logoId),
@@ -2219,6 +2459,7 @@ const quoteStatus = (q) => {
   const key = L.quoteStatusKey(state, q, today);
   return badge(...QUOTE_BADGES[key === 'open' && !L.isQuoteSent(q) ? 'draft' : key]);
 };
+const quoteBadges = (q) => [quoteStatus(q), signedBadge(L.quoteSignature(q), q.signature)];
 
 function quoteTotal(q) {
   try {
@@ -2274,9 +2515,10 @@ function quoteRow(q) {
     clientId: q.clientId,
     href: `offerte/${q.id}`,
     title: clientName(q.clientId),
-    sub: sentence(q.title, q.number, L.fmtDate(q.date)),
+    sub: sentence(q.title, q.number, L.fmtDate(q.date), step === 'sent' && L.quoteReminded(q) ? `herinnerd ${L.fmtDate(L.quoteReminded(q))}` : null),
     amount: quoteTotal(q),
-    badges: quoteStatus(q),
+    badges: quoteBadges(q),
+    remind: step === 'sent' ? () => remindQuote(q) : null,
     links: [
       ...(visits.length === 1 ? [[`bon/${visits[0].id}`, `Werkbon ${L.fmtDay(visits[0].date)}`]] : visits.length ? [['werkbonnen', `${visits.length} werkbonnen`]] : []),
       ...(invoice ? [[`factuur/${invoice.id}`, invoice.number]] : []),
@@ -2387,7 +2629,12 @@ function viewQuote(id) {
   } catch (err) {
     problem = err.message;
   }
-  const set = (status) => update(() => Object.assign(quote, { status, decided: status === 'open' ? '' : today }));
+  const set = (status) => {
+    const run = () => update(() => L.setQuoteStatus(quote, status, today));
+    if (status === 'accepted' || !quote.signature) run();
+    else confirmDialog('Handtekening wissen?', `${quote.signature.name} tekende voor akkoord. Die handtekening verdwijnt als je verdergaat.`, 'Verdergaan', run, true);
+  };
+  const signing = (sign) => signatureCard({ valid: L.quoteSignature(quote), stored: quote.signature, sign, remove: () => { delete quote.signature; } });
   const remove = () => confirmDialog('Offerte verwijderen?', `${quote.number} voor ${clientName(quote.clientId)}.`, 'Verwijderen', () => {
     for (const v of state.visits) if (v.quoteId === quote.id) v.quoteId = null;
     state.quotes = state.quotes.filter((q) => q.id !== quote.id);
@@ -2417,7 +2664,11 @@ function viewQuote(id) {
         problem ? h('div', { class: 'note warn' }, problem) : [
           pdfActions(doc, state.settings.logoId, () => setQuoteSent(quote, true)),
           sentControl(L.isQuoteSent(quote) ? quote.sent : null, (sent) => setQuoteSent(quote, sent)),
+          L.canRemindQuote(state, quote, today)
+            ? remindControl(L.quoteReminded(quote), () => remindQuote(quote), () => update(() => L.markReminded(quote, null))) : null,
         ],
+        key === 'open' || key === 'expired' || key === 'accepted' ? signing(doc ? () => signQuoteDialog(quote) : null) : null,
+        key === 'invoiced' && L.quoteSignature(quote) ? signing(null) : null,
         key === 'open' || key === 'expired' ? [
           h('h2', null, 'Wat zei de klant?'),
           h('div', { class: 'row' },

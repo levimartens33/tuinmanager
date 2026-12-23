@@ -75,6 +75,11 @@ const itemKey = (x) => (isObj(x) ? String(x.id ?? x.text ?? x.name ?? JSON.strin
 export function merge(base, theirs, mine, path = [], conflicts = []) {
   if (equal(mine, theirs) || equal(mine, base)) return clone(theirs);
   if (equal(theirs, base)) return clone(mine);
+  // Never a mix of two signatures: it is kept or replaced as a whole.
+  if (path.at(-1) === 'signature') {
+    conflicts.push({ path, kept: clone(mine) ?? null, other: clone(theirs) ?? null });
+    return clone(mine);
+  }
   if (isObj(theirs) && isObj(mine)) {
     const out = {};
     for (const k of new Set([...Object.keys(theirs), ...Object.keys(mine)])) {

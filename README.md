@@ -27,6 +27,12 @@ De tab **Materiaal** bevat een standaardlijst met gewone eenheden, zonder prijze
 - Een **werkbon** vul je tijdens of na het werk in: wat echt gedaan is.
 - Zegt de klant ja, dan plan je het werk in vanaf de offerte, noteer je er uren op of koppel je een bestaande werkbon. Wat gekoppeld is, zit in de offerteprijs en wordt niet nog eens aangerekend.
 
+## Handtekening en herinneringen
+
+- Op een offerte (akkoord vóór het werk) en op een afgewerkte werkbon (werk uitgevoerd) kan de klant op het scherm tekenen. Dat hoeft niet. Naam, datum en handtekening staan op de pdf. Wijzigt het werk of een bedrag daarna, dan telt de handtekening niet meer. Een getekende offerte komt op akkoord.
+- Dit is een getekende bevestiging, geen gekwalificeerde elektronische handtekening.
+- Voor een doorgestuurde offerte zonder antwoord en voor een vervallen factuur zet **Herinner** een bericht klaar voor WhatsApp, sms of mail. De app verstuurt zelf niets en onthoudt wanneer je laatst herinnerde. Er staan bewust geen kosten of intresten in de tekst.
+
 ## Werkbonnen en gedeeltelijk factureren
 
 - Onder **Opvolging** staan offertes, werkbonnen en facturen, met een filter op klant en op status, en links naar de vorige en volgende stap.

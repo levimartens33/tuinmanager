@@ -125,11 +125,12 @@ export function sync(db, { since = 0, changes = [], dismiss = [], quotes = false
       // Staff are never deleted, only marked as removed: a missing one is an app that does not know them.
       if (type === 'staff' && change.data === null) continue;
       if (type === 'invoice') {
-        // Invoices are made by the server; only the marks "betaald" and "doorgestuurd" may change.
+        // Invoices are made by the server; only the marks "betaald", "doorgestuurd" and "herinnerd" may change.
         if (current && change.data) {
           const next = { ...current, paid: change.data.paid ?? null };
           // Only a device that changed the mark itself may move it, so a payment does not wipe it.
           if ((change.data.sent ?? null) !== (change.base?.sent ?? null)) next.sent = change.data.sent ?? null;
+          if ((change.data.reminded ?? null) !== (change.base?.reminded ?? null)) next.reminded = change.data.reminded ?? null;
           putRecord(db, key, next);
         }
         continue;

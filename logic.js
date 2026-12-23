@@ -211,6 +211,7 @@ export function deleteVisit(visit) {
     status: 'deleted', touched: true, minutes: 0, checklist: [], materials: [],
     photos: { before: [], after: [] }, remarks: '',
   });
+  delete visit.signature;
   return photos;
 }
 
@@ -804,8 +805,143 @@ export function quoteText(state, quote) {
     totals: totalRows(totals(lines, quote.vatMode), 'Totaalprijs'),
     vatText: VAT_TEXT[quote.vatMode] || '',
     payment: null,
-    closing: ['Dit is een offerte, geen factuur: je hoeft nu niets te betalen.', 'Voor akkoord (naam, datum en handtekening):'],
+    closing: ['Dit is een offerte, geen factuur: je hoeft nu niets te betalen.', signedLine('Voor akkoord', quoteSignature(quote))],
+    signature: quoteSignature(quote),
     footer: '',
+  };
+}
+
+/** The werkbon as the client signs it: what was done, without prices or internal remarks. */
+export function werkbonText(state, visit) {
+  const c = state.settings.company;
+  const client = state.clients.find((x) => x.id === visit.clientId);
+  const time = visit.minutes ? `${decStr(visit.minutes / 60)} uur` : '';
+  return {
+    heading: 'Werkbon',
+    title: `Werkbon ${visit.date}`,
+    watermark: c.example ? 'VOORBEELD' : '',
+    company: companyBlock(c),
+    customer: customerBlock(client || { name: '' }),
+    meta: [['Datum', fmtDate(visit.date)], ...(time ? [['Gewerkte tijd', time]] : [])],
+    subject: '',
+    head: ['Uitgevoerd werk', 'Aantal'],
+    rows: [
+      [visit.desc, time || '1 beurt'],
+      ...visit.checklist.filter((x) => x.done && x.text !== visit.desc).map((x) => [x.text, '']),
+      ...visit.materials.map((m) => [m.name, `${decStr(m.qty)} ${m.unit}`]),
+    ],
+    totals: [],
+    vatText: '',
+    payment: null,
+    closing: ['Dit is een werkbon, geen factuur.', signedLine('Voor uitvoering van het werk', visitSignature(visit))],
+    signature: visitSignature(visit),
+    footer: '',
+  };
+}
+
+/* ---------- signatures ---------- */
+
+// A client's signature drawn on the screen: { name, date, path, of }. `of` is what was on the document
+// when it was signed, so a signature never stays under other work or other amounts.
+export const SIGN_WIDTH = 600;
+export const SIGN_HEIGHT = 200;
+
+const signedLine = (start, sig) => (sig ? `${start} ondertekend door ${sig.name} op ${fmtDate(sig.date)}:` : `${start} (naam, datum en handtekening):`);
+
+export const visitContent = (v) => JSON.stringify([
+  v.date, v.desc, v.minutes, v.materials.map((m) => [m.name, m.unit, m.qty]), v.checklist.filter((c) => c.done).map((c) => c.text),
+]);
+
+/** The signature that still holds, or null. */
+export const quoteSignature = (quote) => (quote.signature && quote.signature.of === quoteContent(quote) ? quote.signature : null);
+export const visitSignature = (visit) => (visit.status === 'done' && visit.signature && visit.signature.of === visitContent(visit) ? visit.signature : null);
+
+/** Strokes as 'x y,x y;x y,x y'. One string, so synchronisation never mixes two signatures. */
+export const signaturePath = (strokes) => strokes.filter((s) => s.length)
+  .map((s) => s.map(([x, y]) => `${Math.round(x)} ${Math.round(y)}`).join(',')).join(';');
+
+export const signatureStrokes = (path) => String(path || '').split(';')
+  .map((s) => s.split(',').map((p) => p.split(' ').map(Number)).filter((p) => p.length === 2 && p.every(Number.isFinite)))
+  .filter((s) => s.length);
+
+/** A dot or a short scratch is a mistap, not a signature. */
+export const isDrawn = (strokes) => strokes.reduce((total, s) => total
+  + s.slice(1).reduce((t, [x, y], i) => t + Math.hypot(x - s[i][0], y - s[i][1]), 0), 0) >= 80;
+
+/** A signature on an offerte is the client's approval. */
+export function signQuote(quote, signature) {
+  quote.signature = signature;
+  if (quote.status !== 'accepted') Object.assign(quote, { status: 'accepted', decided: signature.date });
+}
+
+/** Taking back or refusing an approval also removes the signature that gave it. */
+export function setQuoteStatus(quote, status, today) {
+  Object.assign(quote, { status, decided: status === 'open' ? '' : today });
+  if (status !== 'accepted') delete quote.signature;
+}
+
+/* ---------- reminders ---------- */
+
+/**
+ * The number as WhatsApp wants it: country code, digits only. Without + or 00 it is read as Belgian.
+ * `mobile` is false only for a Belgian fixed line. Null when the number cannot be read.
+ */
+export function phoneInfo(phone) {
+  let s = String(phone ?? '').trim().replace(/\(\s*0\s*\)/g, '').replace(/[\s./()\u00a0-]/g, '');
+  if (s.startsWith('00')) s = `+${s.slice(2)}`;
+  if (!/^\+?\d+$/.test(s)) return null;
+  let number;
+  if (s.startsWith('+')) number = s.slice(1).replace(/^320/, '32');
+  else if (/^04\d{8}$/.test(s) || /^0[1-9]\d{7}$/.test(s)) number = `32${s.slice(1)}`;
+  else if (/^4\d{8}$/.test(s) || /^32(4\d{8}|[1-9]\d{7})$/.test(s)) number = s.startsWith('32') ? s : `32${s}`;
+  else return null;
+  if (number.startsWith('32')) {
+    if (!/^32(4\d{8}|[1-9]\d{7})$/.test(number)) return null;
+    return { number, mobile: number.length === 11 };
+  }
+  return /^[1-9]\d{7,14}$/.test(number) ? { number, mobile: true } : null;
+}
+
+export const canRemindQuote = (state, quote, today) => quoteStep(state, quote, today) === 'sent';
+export const canRemindInvoice = (invoice, today) => !invoice.paid && invoice.totalCents > 0 && invoice.dueDate < today;
+
+/** When the last reminder was opened. One from before the offerte was sent again no longer counts. */
+export const quoteReminded = (quote) => (quote.reminded && quote.reminded >= quote.sent ? quote.reminded : null);
+
+export function markReminded(item, date) {
+  item.reminded = date || null;
+}
+
+const greeting = (client) => `Dag ${client.contact || client.name},`;
+
+// Deliberately no costs or interest: the law has rules for those.
+export function quoteReminder(state, quote, today) {
+  const client = state.clients.find((c) => c.id === quote.clientId) || { name: '' };
+  const total = euro(totals(parseLines(quote.lines), quote.vatMode).totalCents);
+  const what = `offerte ${quote.number}${quote.title ? ` voor ${quote.title}` : ''} (${total})`;
+  const expired = quoteStatusKey(state, quote, today) === 'expired';
+  return {
+    subject: `Offerte ${quote.number}`,
+    body: [
+      greeting(client),
+      expired
+        ? `Op ${fmtDate(quote.sent)} stuurde ik je ${what}. Die was geldig tot ${fmtDate(quote.validUntil)}. Heb je nog interesse, laat het dan gerust weten, dan bekijk ik ze opnieuw.`
+        : `Op ${fmtDate(quote.sent)} stuurde ik je ${what}. Heb je nog vragen, of mag ik het werk inplannen? Laat het gerust weten.`,
+      `Groeten,\n${state.settings.company.name || 'je tuinman'}`,
+    ].join('\n\n'),
+  };
+}
+
+export function invoiceReminder(invoice) {
+  const c = invoice.company;
+  return {
+    subject: `Herinnering factuur ${invoice.number}`,
+    body: [
+      greeting(invoice.client),
+      `Een vriendelijke herinnering: factuur ${invoice.number} van ${fmtDate(invoice.date)} (${euro(invoice.totalCents)}) verviel op ${fmtDate(invoice.dueDate)} en staat bij mij nog open.`,
+      `Wil je het bedrag overschrijven${c.iban ? ` op ${c.iban}` : ''} met de mededeling ${invoice.ogm}? Heb je intussen al betaald, dan mag je dit bericht negeren.`,
+      `Alvast bedankt,\n${c.name || 'je tuinman'}`,
+    ].join('\n\n'),
   };
 }
 
@@ -813,7 +949,7 @@ export function quoteText(state, quote) {
 
 // The app cannot see whether a message really left, so "sent" is a mark the gardener can set and undo.
 // An offerte that changed after it was sent counts as not sent.
-const quoteContent = (q) => JSON.stringify([q.title, q.date, q.validUntil, q.vatMode, q.lines.map((l) => [l.desc, l.qty, l.unit, l.price])]);
+export const quoteContent = (q) => JSON.stringify([q.title, q.date, q.validUntil, q.vatMode, q.lines.map((l) => [l.desc, l.qty, l.unit, l.price])]);
 export const isQuoteSent = (quote) => Boolean(quote.sent) && quote.sentAs === quoteContent(quote);
 
 export function markQuoteSent(quote, date) {
@@ -889,6 +1025,13 @@ function cleanStaff(item) {
   return item;
 }
 
+// A damaged signature is dropped rather than shown.
+function cleanSignature(item) {
+  const sig = item.signature;
+  if (sig !== undefined && !(isObj(sig) && ['name', 'date', 'path', 'of'].every((k) => typeof sig[k] === 'string'))) delete item.signature;
+  return item;
+}
+
 export function normalizeState(raw) {
   const base = defaultState();
   const s = fill(base, raw);
@@ -908,11 +1051,11 @@ export function normalizeState(raw) {
   };
   s.tasks = s.tasks.filter(isObj).map((t) => cleanStaff(keepRate(fill(TASK, t), t)));
   s.staff = s.staff.filter((p) => isObj(p) && typeof p.id === 'string').map((p) => fill(STAFF, p));
-  s.quotes = s.quotes.filter(isObj).map((q) => ({ ...q, lines: Array.isArray(q.lines) ? q.lines.filter(isObj) : [] }));
+  s.quotes = s.quotes.filter(isObj).map((q) => cleanSignature({ ...q, lines: Array.isArray(q.lines) ? q.lines.filter(isObj) : [] }));
   s.visits = s.visits.filter(isObj).map((v) => {
     const out = fill(makeVisit({ id: '' }), v);
     out.photos = { before: out.photos.before || [], after: out.photos.after || [] };
-    return cleanStaff(keepRate(out, v));
+    return cleanSignature(cleanStaff(keepRate(out, v)));
   });
   return s;
 }
@@ -1006,7 +1149,7 @@ export function demoState(today) {
   const accepted = { status: 'accepted', decided: day(-8) };
   offer(a, 'Nieuwe omheining', '1450');
   markQuoteSent(offer(b, 'Aanleg terras', '2850'), day(-6));
-  offer(c, 'Haag aanplanten', '920', accepted);
+  const signed = offer(c, 'Haag aanplanten', '920', accepted);
   work('demo-v1', d, 5, 'Borders heraanleggen', { quoteId: offer(d, 'Borders heraanleggen', '1340', accepted).id });
   offer(a, 'Vijver opkuisen', '250', { status: 'declined', decided: day(-3) });
 
@@ -1034,5 +1177,15 @@ export function demoState(today) {
   bill(makeQuoteDraft(state, boundary.id, [], today), day(-1), {});
   work('demo-v9', d, 0, 'Borders wieden', { hours: 2 });
   for (const v of state.visits) if (crew[v.id]) v.staff = [...crew[v.id]];
+  // Signed on screen: one approved offerte and one finished werkbon. One overdue invoice got a reminder.
+  const scribble = signaturePath([
+    [[70, 140], [110, 60], [128, 52], [122, 110], [104, 160], [150, 96], [176, 90], [170, 132], [200, 120], [236, 92], [232, 134], [268, 118], [300, 100], [318, 128], [356, 108], [410, 112]],
+    [[90, 168], [250, 154], [440, 150]],
+  ]);
+  const sign = (name, offset, of) => ({ name, date: day(offset), path: scribble, of });
+  signQuote(signed, sign('Praktijk Van Damme', -8, quoteContent(signed)));
+  const bon = state.visits.find((v) => v.id === 'demo-v4');
+  bon.signature = sign('Praktijk Van Damme', -4, visitContent(bon));
+  markReminded(state.invoices.find((i) => i.visitIds.includes('demo-v7')), day(-3));
   return state;
 }

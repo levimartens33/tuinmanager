@@ -349,3 +349,39 @@ test('staff and assignments reach the other device, and an app without staff can
   assert.equal(a.state.staff[0].phone, '');
   assert.deepEqual(a.state.tasks[0].staff, []);
 });
+
+test('signatures and reminder dates reach the other device', async (t) => {
+  const { server, a, b, sync } = await twoDevices();
+  t.after(() => server.close());
+  const quote = L.newQuote(a.state, { clientId: a.state.clients[0].id, title: 'Terras', today });
+  quote.lines = [{ id: 'l1', desc: 'Terras', qty: '1', unit: 'stuk', price: '100' }];
+  a.state.quotes.push(quote);
+  L.signQuote(quote, { name: 'A', date: today, path: '1 1,200 1', of: L.quoteContent(quote) });
+  const done = visit(a);
+  Object.assign(done, { status: 'done', touched: true, minutes: 60 });
+  done.signature = { name: 'A', date: today, path: '1 1,200 1', of: L.visitContent(done) };
+  await sync(a);
+  await sync(b);
+  assert.equal(L.quoteSignature(b.state.quotes[0]).name, 'A');
+  assert.equal(L.visitSignature(visitById(b, done.id)).name, 'A');
+  L.markReminded(b.state.quotes[0], today);
+  delete visitById(b, done.id).signature;
+  await sync(b);
+  await sync(a);
+  assert.equal(a.state.quotes[0].reminded, today);
+  assert.equal(visitById(a, done.id).signature, undefined);
+});
+
+test('the reminder date of an invoice can be set and cleared, the rest stays', async (t) => {
+  const { db, server } = await start();
+  t.after(() => server.close());
+  const old = { id: 'f1', totalCents: 100, paid: null };
+  db.prepare('INSERT INTO records VALUES (?, ?, ?)').run('invoice:f1', JSON.stringify(old), 1);
+  const push = (base, data) => sync(db, { changes: [{ key: 'invoice:f1', base, data }] }).records.find((r) => r.key === 'invoice:f1').data;
+  const marked = push(old, { ...old, reminded: today, totalCents: 5 });
+  assert.equal(marked.reminded, today);
+  assert.equal(marked.totalCents, 100);
+  // A device that never saw the mark does not wipe it by marking a payment.
+  assert.equal(push(old, { ...old, paid: today }).reminded, today);
+  assert.equal(push(marked, { ...marked, reminded: null }).reminded, null);
+});
