@@ -123,8 +123,13 @@ export function sync(db, { since = 0, changes = [], dismiss = [], quotes = false
       // An app that does not know offertes yet reports them as removed.
       if (type === 'quote' && change.data === null && !quotes) continue;
       if (type === 'invoice') {
-        // Invoices are made by the server; only the payment status may change.
-        if (current && change.data) putRecord(db, key, { ...current, paid: change.data.paid ?? null });
+        // Invoices are made by the server; only the marks "betaald" and "doorgestuurd" may change.
+        if (current && change.data) {
+          const next = { ...current, paid: change.data.paid ?? null };
+          // Only a device that changed the mark itself may move it, so a payment does not wipe it.
+          if ((change.data.sent ?? null) !== (change.base?.sent ?? null)) next.sent = change.data.sent ?? null;
+          putRecord(db, key, next);
+        }
         continue;
       }
       // A device with an outdated task list must not bring removed or moved visits back.

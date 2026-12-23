@@ -16,9 +16,14 @@ try {
 let selectedVisit = null;
 let clientSearch = '';
 let showArchived = false;
-// Finished groups opened completely, and the search text, per follow-up list.
+// Finished groups opened completely, and the chosen status, per step of Opvolging.
 const showAll = new Set();
-const listQuery = {};
+const stepFilter = {};
+// The chosen client holds for all three steps.
+let followClient = '';
+let followStep = 'offertes';
+// Showing the invented example set: nothing is saved then.
+let demo = false;
 // The screen a werkbon was opened from.
 let bonFrom = 'werkbonnen';
 let lastRoute = '';
@@ -140,6 +145,7 @@ let dirty = false;
 
 /** Writes the state; calls made while a write is running are merged into one next write. */
 function persist() {
+  if (demo) return Promise.resolve(true);
   dirty = true;
   saving ||= (async () => {
     try {
@@ -307,7 +313,7 @@ function connectDialog() {
 }
 
 function syncCard() {
-  if (!syncAvailable && !state.sync) return null;
+  if (demo || (!syncAvailable && !state.sync)) return null;
   const name = input(state.sync?.user, { autocapitalize: 'none', autocomplete: 'username' });
   const password = input('', { type: 'password', autocomplete: 'current-password' });
   const signIn = btn(state.sync ? 'Opnieuw aanmelden' : 'Verbinden', async () => {
@@ -369,6 +375,30 @@ const byName = (a, b) => clientName(a.clientId).localeCompare(clientName(b.clien
 const address = (c) => [c.street, [c.zip, c.city].filter(Boolean).join(' ')].filter(Boolean).join(', ');
 const telHref = (phone) => `tel:${phone.replace(/[^\d+]/g, '')}`;
 
+async function startDemo() {
+  if (syncing) await syncing;
+  if (saving) await saving;
+  demo = true;
+  state = L.demoState(today);
+  Object.assign(stepFilter, { offertes: 'all', werkbonnen: 'all', facturen: 'all' });
+  followClient = '';
+  planDate = today;
+  go('offertes');
+}
+
+async function stopDemo() {
+  demo = false;
+  followClient = '';
+  await reload();
+  go('planning');
+}
+
+/** True, with a message, for actions that would touch the real data on this device. */
+function inDemo() {
+  if (demo) toast('Stop eerst het voorbeeld.');
+  return demo;
+}
+
 /** A connected device waits for the server first, so a removed standard material stays removed. */
 function ensureMaterials() {
   if (state.sync && !S.status.at) return false;
@@ -399,7 +429,11 @@ function render() {
   } else if (view === 'meer') {
     view = 'instellingen';
     history.replaceState(null, '', '#instellingen');
+  } else if (view === 'opvolging') {
+    view = followStep;
+    history.replaceState(null, '', `#${view}`);
   }
+  if (['offertes', 'werkbonnen', 'facturen'].includes(view)) followStep = view;
   const route = `${view}/${id || ''}`;
   const views = {
     planning: viewPlanning, klanten: viewClients, klant: viewClient, werkbonnen: viewWorkOrders, bon: viewWorkOrder,
@@ -411,11 +445,15 @@ function render() {
   $title.textContent = page.title;
   $kicker.textContent = page.kicker || '';
   $main.className = `view-${views[view] ? view : 'planning'}`;
-  $main.replaceChildren(...page.nodes.flat(Infinity).filter(Boolean));
+  const banner = demo ? h('div', { class: 'demo no-print' },
+    h('span', null, h('strong', null, 'Voorbeeld'), ': verzonnen gegevens, niets wordt bewaard.'),
+    btn('Stoppen', stopDemo, 'btn')) : null;
+  $main.replaceChildren(...[banner, page.nodes].flat(Infinity).filter(Boolean));
   renderBrand();
   $main.scrollTop = scroll;
   lastRoute = route;
-  const tab = { klant: 'klanten', bon: bonFrom, concept: 'facturen', factuur: 'facturen', offerte: 'offertes', offertebewerk: 'offertes' }[view] || (views[view] ? view : 'planning');
+  const follow = 'opvolging';
+  const tab = { klant: 'klanten', bon: bonFrom === 'planning' ? 'planning' : follow, concept: follow, factuur: follow, offerte: follow, offertebewerk: follow, offertes: follow, werkbonnen: follow, facturen: follow }[view] || (views[view] ? view : 'planning');
   for (const a of document.querySelectorAll('[data-tab]')) {
     if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -469,7 +507,7 @@ function visitCard(v) {
 
 /** One quiet line: it stays until there is a recent back-up. */
 function backupNudge() {
-  if (!state.clients.length) return null;
+  if (demo || !state.clients.length) return null;
   const last = state.settings.lastBackup;
   if (last && L.diffDays(last, today) <= 7) return null;
   return h('div', { class: 'backup' },
@@ -479,7 +517,6 @@ function backupNudge() {
 
 function welcomeCard() {
   const choice = (control, hint) => [control, muted(hint)];
-  const loadExample = () => update(() => L.addExampleData(state, today));
   return card(
     h('h2', null, 'Welkom bij Tuinmanager'),
     h('p', null, syncAvailable
@@ -492,7 +529,7 @@ function welcomeCard() {
       'Gegevens overnemen uit een andere of oude app.'),
     choice(btn('Bedrijfsgegevens invullen', () => { state.settings.welcomed = true; persist(); go('instellingen'); },
       syncAvailable ? 'btn' : 'btn primary'), 'Nieuw beginnen met je eigen zaak.'),
-    choice(btn('Voorbeeldgegevens laden', loadExample), 'Uitproberen met verzonnen klanten.'),
+    choice(btn('Voorbeeld bekijken', startDemo), 'Rondkijken met verzonnen gegevens. Niets wordt bewaard.'),
     choice(btn('Leeg beginnen', () => update(() => { state.settings.welcomed = true; })),
       syncAvailable ? 'Zonder server: alles blijft op dit toestel.' : 'Zelf klanten toevoegen.'));
 }
@@ -1444,6 +1481,7 @@ function viewWorkOrder(id) {
         render();
       }, true), 'btn link'))),
     locked ? null : fileButton(`+ Foto ${label.toLowerCase()}`, { accept: 'image/*', capture: 'environment' }, async (file) => {
+      if (inDemo()) return;
       const data = await downscale(file, 1280, 'image/jpeg');
       const pid = L.newId('p');
       await db.putPhoto(pid, data);
@@ -1531,10 +1569,12 @@ const invoiceStatus = (inv) => badge(...INVOICE_BADGES[L.invoiceStatusKey(inv, t
 
 const DONE_SHOWN = 10;
 
-/** The steps a job goes through, with the current page's one marked. */
+const STEPS = [['offertes', 'Offertes'], ['werkbonnen', 'Werkbonnen'], ['facturen', 'Facturen']];
+
+/** The three steps a job goes through; picks which one is listed. */
 function flow(current) {
   return h('div', { class: 'flow', role: 'navigation', 'aria-label': 'Stappen' },
-    [['offertes', 'Offerte'], ['werkbonnen', 'Werkbon'], ['facturen', 'Factuur']].map(([route, label], i) => [
+    STEPS.map(([route, label], i) => [
       i ? h('span', { 'aria-hidden': 'true' }, '→') : null,
       h('a', { href: `#${route}`, 'aria-current': current === route ? 'step' : null }, label),
     ]));
@@ -1563,45 +1603,53 @@ function docRow({ href, title, sub, amount, badges, links = [], action }) {
     action ? btn(action[0], action[1], 'btn doc-action') : null);
 }
 
+/** Only clients with something to follow up. */
+function clientFilter() {
+  const ids = new Set([...state.quotes, ...liveVisits()].map((x) => x.clientId).concat(state.invoices.map((i) => i.client.id)));
+  const found = state.clients.filter((c) => ids.has(c.id)).sort((a, b) => a.name.localeCompare(b.name, 'nl'));
+  if (!found.some((c) => c.id === followClient)) followClient = '';
+  return select([['', 'Alle klanten'], ...found.map((c) => [c.id, c.name])], followClient,
+    { class: 'client-filter', 'aria-label': 'Filter op klant', onchange: (e) => { followClient = e.target.value; render(); } });
+}
+
 /**
- * The page of a follow-up list: what still needs work on top, finished work at the bottom.
- * groups: [{ title, rows, done }]; rows are docRow objects.
+ * One step of Opvolging, sorted by status: what still needs work on top, finished at the bottom.
+ * groups: [{ key, title, rows, done }]; rows are docRow objects with a clientId.
  */
 function followUp({ view, create, groups, empty, extra = [] }) {
-  const total = groups.reduce((n, g) => n + g.rows.length, 0);
-  const list = h('div', { class: 'stack groups' });
-  const fill = () => {
-    const q = (listQuery[view] || '').trim().toLowerCase();
-    const shown = groups.map((g) => ({ ...g, rows: q ? g.rows.filter((r) => `${r.title} ${r.sub} ${r.amount}`.toLowerCase().includes(q)) : g.rows }))
-      .filter((g) => g.rows.length);
-    list.replaceChildren(...(shown.length ? shown.map((g) => {
-      const key = `${view}/${g.title}`;
-      const cut = g.done && !q && !showAll.has(key);
-      return h('section', { class: `group${g.done ? ' done' : ''}` },
-        h('h2', null, `${g.title} (${g.rows.length})`),
-        h('div', { class: 'docs' }, (cut ? g.rows.slice(0, DONE_SHOWN) : g.rows).map(docRow)),
-        g.done && !q && g.rows.length > DONE_SHOWN
-          ? btn(cut ? 'Toon alle' : 'Toon minder', () => { if (cut) showAll.add(key); else showAll.delete(key); fill(); }, 'btn link')
-          : null);
-    }) : [muted(total ? 'Niets gevonden.' : empty)]));
-  };
-  fill();
-  const search = total > 5 || listQuery[view]
-    ? input(listQuery[view], { type: 'search', placeholder: 'Zoek op klant, omschrijving of nummer', 'aria-label': 'Zoeken', oninput: (e) => { listQuery[view] = e.target.value; fill(); } })
-    : null;
+  const filter = clientFilter();
+  const mine = groups.map((g) => ({ ...g, rows: followClient ? g.rows.filter((r) => r.clientId === followClient) : g.rows }));
+  const chosen = mine.some((g) => g.key === stepFilter[view]) ? stepFilter[view] : 'all';
+  const total = mine.reduce((n, g) => n + g.rows.length, 0);
+  const chip = (key, label, count) => btn(`${label} (${count})`, () => { stepFilter[view] = key; render(); }, 'status-chip',
+    { 'aria-pressed': String(chosen === key) });
+  const shown = mine.filter((g) => (chosen === 'all' ? g.rows.length : g.key === chosen));
+  const list = shown.map((g) => {
+    const id = `${view}/${g.key}`;
+    const cut = g.done && chosen === 'all' && !showAll.has(id);
+    return h('section', { class: `group${g.done ? ' done' : ''}` },
+      h('h2', null, `${g.title} (${g.rows.length})`),
+      g.rows.length ? h('div', { class: 'docs' }, (cut ? g.rows.slice(0, DONE_SHOWN) : g.rows).map(docRow)) : muted('Niets met deze status.'),
+      g.done && chosen === 'all' && g.rows.length > DONE_SHOWN
+        ? btn(cut ? 'Toon alle' : 'Toon minder', () => { if (cut) showAll.add(id); else showAll.delete(id); render(); }, 'btn link')
+        : null);
+  });
   return [
     flow(view),
     draftNote(),
-    h('div', { class: 'toolbar' }, create, search),
+    h('div', { class: 'toolbar' }, create, filter),
+    h('div', { class: 'status-bar', role: 'group', 'aria-label': 'Filter op status' },
+      chip('all', 'Alle', total), mine.map((g) => chip(g.key, g.short || g.title, g.rows.length))),
     ...extra,
-    list,
+    h('div', { class: 'stack groups' }, list.length ? list : muted(followClient ? 'Niets voor deze klant.' : empty)),
+    demo || state.quotes.length || state.invoices.length ? null : btn('Voorbeeld met elke status bekijken', startDemo, 'btn link'),
   ];
 }
 
 function manualInvoice() {
   const clients = activeClients();
   if (!clients.length) { toast('Voeg eerst een klant toe.'); go('klanten'); return; }
-  const client = select(clients.map((c) => [c.id, c.name]), clients[0].id);
+  const client = select(clients.map((c) => [c.id, c.name]), followClient || clients[0].id);
   dialog('Losse factuur', field('Klant', client), [
     { label: 'Verder', cls: 'btn primary', run: () => { startDraft(client.value, []); } },
     { label: 'Annuleren' },
@@ -1649,6 +1697,7 @@ function visitRow(v) {
   if (billable && !covering) amount = `${L.euro(L.partsAmount(L.openParts(state, v)))} excl.`;
   else if (covering) amount = 'in offerte';
   return {
+    clientId: v.clientId,
     href: `bon/${v.id}`,
     title: clientName(v.clientId),
     sub: sentence(L.fmtDayYear(v.date), v.desc),
@@ -1666,39 +1715,44 @@ function viewWorkOrders() {
   // Work for an offerte shows as soon as it is planned, so the link is visible.
   const todo = liveVisits().filter((v) => v.status === 'open' && (v.date <= today || state.timer?.visitId === v.id || v.quoteId))
     .sort((a, b) => a.date.localeCompare(b.date) || byName(a, b));
-  const billable = L.billableVisits(state);
-  const billed = liveVisits().filter((v) => v.status === 'done' && !L.isBillable(state, v))
+  const closed = liveVisits().filter((v) => v.status === 'done' && !L.isBillable(state, v))
     .sort((a, b) => b.date.localeCompare(a.date));
   return {
-    title: 'Werkbonnen',
-    kicker: 'Wat je echt gedaan hebt',
+    title: 'Opvolging',
+    kicker: 'Werkbonnen: wat je echt gedaan hebt',
     nodes: followUp({
       view: 'werkbonnen',
-      create: btn('+ Uren noteren', () => hoursDialog(), 'btn primary'),
+      create: btn('+ Uren noteren', () => hoursDialog({ clientId: followClient || undefined }), 'btn primary'),
       empty: 'Nog geen werkbonnen. Latere klussen staan bij Planning.',
       groups: [
-        { title: 'Nog uit te voeren', rows: todo.map(visitRow) },
-        { title: 'Nog te factureren', rows: billable.map(visitRow) },
-        { title: 'Afgesloten', rows: billed.map(visitRow), done: true },
+        // Finished work that still has to be invoiced comes first.
+        { key: 'open', title: 'Open', rows: [...L.billableVisits(state), ...todo].map(visitRow) },
+        { key: 'closed', title: 'Afgesloten', rows: closed.map(visitRow), done: true },
       ],
     }),
   };
 }
 
+function setInvoiceSent(inv, sent) {
+  update(() => { inv.sent = sent ? today : null; });
+}
+
 function invoiceRow(i) {
   const quote = state.quotes.find((q) => q.id === i.quoteId);
-  const visits = invoiceVisits(i);
+  const step = L.invoiceStep(i, today);
+  const origin = [
+    ...(quote ? [[`offerte/${quote.id}`, quote.number]] : []),
+    ...invoiceVisits(i).map((v) => [`bon/${v.id}`, `Werkbon ${L.fmtDay(v.date)}`]),
+  ];
   return {
+    clientId: i.client.id,
     href: `factuur/${i.id}`,
     title: i.client.name,
-    sub: sentence(i.number, L.fmtDate(i.date), i.paid ? null : `vervalt ${L.fmtDate(i.dueDate)}`),
+    sub: sentence(i.number, L.fmtDate(i.date), i.paid ? null : `vervalt ${L.fmtDate(i.dueDate)}`, origin.length ? null : 'losse factuur'),
     amount: L.euro(i.totalCents),
     badges: [invoiceStatus(i), i.proef ? badge('Proef') : null],
-    links: [
-      ...(quote ? [[`offerte/${quote.id}`, quote.number]] : []),
-      ...(visits.length === 1 ? [[`bon/${visits[0].id}`, 'Werkbon']] : []),
-    ],
-    action: i.paid ? null : ['Markeer als betaald', () => {
+    links: origin,
+    action: step === 'paid' ? null : step === 'unsent' ? ['Markeer als doorgestuurd', () => setInvoiceSent(i, true)] : ['Markeer als betaald', () => {
       update(() => { i.paid = today; });
       toast(`${i.number} staat op betaald. Vergissing? Open de factuur.`);
     }],
@@ -1713,14 +1767,20 @@ function invoiceVisits(inv) {
 }
 
 function viewInvoices() {
-  const billable = L.billableVisits(state).filter((v) => !L.coveringQuote(state, v)).length;
-  const quotes = L.billableQuotes(state).length;
+  const mine = (x) => !followClient || x.clientId === followClient;
+  const billable = L.billableVisits(state).filter((v) => !L.coveringQuote(state, v) && mine(v)).length;
+  const quotes = L.billableQuotes(state).filter(mine).length;
   const newest = [...state.invoices].reverse();
-  const unpaid = newest.filter((i) => !i.paid).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
-  const open = unpaid.filter((i) => !i.proef).reduce((t, i) => t + i.totalCents, 0);
+  const open = newest.filter((i) => !i.paid && !i.proef).reduce((t, i) => t + i.totalCents, 0);
+  // Unpaid ones by due date, the oldest first.
+  const rows = (step) => {
+    const found = newest.filter((i) => L.invoiceStep(i, today) === step);
+    if (step !== 'paid') found.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+    return found.map(invoiceRow);
+  };
   return {
-    title: 'Facturen',
-    kicker: state.settings.proef ? 'Proefmodus: nog geen geldige facturen' : `Openstaand ${L.euro(open)}`,
+    title: 'Opvolging',
+    kicker: state.settings.proef ? 'Facturen · proefmodus: nog niet geldig' : `Facturen · openstaand ${L.euro(open)}`,
     nodes: followUp({
       view: 'facturen',
       create: btn('+ Losse factuur', manualInvoice, 'btn primary'),
@@ -1730,8 +1790,10 @@ function viewInvoices() {
         quotes ? h('a', { class: 'pending', href: '#offertes' }, `${quotes === 1 ? '1 offerte met akkoord' : `${quotes} offertes met akkoord`} nog te factureren →`) : null,
       ],
       groups: [
-        { title: 'Nog niet betaald', rows: unpaid.map(invoiceRow) },
-        { title: 'Betaald', rows: newest.filter((i) => i.paid).map(invoiceRow), done: true },
+        { key: 'overdue', title: 'Vervallen, niet betaald', short: 'Vervallen', rows: rows('overdue') },
+        { key: 'unsent', title: 'Nog niet doorgestuurd', rows: rows('unsent') },
+        { key: 'sent', title: 'Doorgestuurd, nog niet vervallen', short: 'Doorgestuurd', rows: rows('sent') },
+        { key: 'paid', title: 'Betaald', rows: rows('paid'), done: true },
       ],
     }),
   };
@@ -1948,14 +2010,21 @@ function downloadFile(file) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
+/** The mark "doorgestuurd", set by sharing or by hand, and undone here. */
+function sentControl(date, set) {
+  return date
+    ? h('div', { class: 'between' }, muted(`Doorgestuurd op ${L.fmtDate(date)}.`), btn('Toch niet doorgestuurd', () => set(false), 'btn link'))
+    : btn('Markeer als doorgestuurd', () => set(true));
+}
+
 /**
  * Share and save buttons for one invoice or offerte. The file is made beforehand, because a phone only lets
  * the app share right after a tap.
  */
-function pdfActions(doc, logoId) {
+function pdfActions(doc, logoId, onShared) {
   let file = null;
   const share = btn('Delen via WhatsApp of mail', () => {
-    navigator.share({ files: [file] }).catch((err) => {
+    navigator.share({ files: [file] }).then(() => onShared?.()).catch((err) => {
       if (err.name !== 'AbortError') toast('Delen lukt niet. Kies "Pdf bewaren" en voeg het bestand zelf toe.');
     });
   }, 'btn primary', { disabled: true });
@@ -1996,7 +2065,8 @@ function viewInvoice(id) {
       ]),
       peppolWarning(inv.client.vat),
       h('div', { class: 'stack no-print' },
-        pdfActions(L.invoiceText(inv), inv.company.logoId),
+        pdfActions(L.invoiceText(inv), inv.company.logoId, () => setInvoiceSent(inv, true)),
+        sentControl(inv.sent, (sent) => setInvoiceSent(inv, sent)),
         btn(inv.paid ? 'Toch niet betaald' : 'Markeer als betaald', () => update(() => { inv.paid = inv.paid ? null : today; })),
         inv.paid ? muted(`Betaald gemarkeerd op ${L.fmtDate(inv.paid)}.`) : null),
       paper(L.invoiceText(inv), inv.company.logoId),
@@ -2006,8 +2076,11 @@ function viewInvoice(id) {
 
 /* ---------- Offertes ---------- */
 
-const QUOTE_BADGES = { open: ['Wacht op akkoord'], expired: ['Verlopen', 'warn'], accepted: ['Akkoord', 'warn'], invoiced: ['Gefactureerd', 'ok'], declined: ['Niet doorgegaan'] };
-const quoteStatus = (q) => badge(...QUOTE_BADGES[L.quoteStatusKey(state, q, today)]);
+const QUOTE_BADGES = { draft: ['Niet doorgestuurd', 'warn'], open: ['Wacht op akkoord'], expired: ['Verlopen', 'warn'], accepted: ['Akkoord', 'warn'], invoiced: ['Gefactureerd', 'ok'], declined: ['Niet doorgegaan'] };
+const quoteStatus = (q) => {
+  const key = L.quoteStatusKey(state, q, today);
+  return badge(...QUOTE_BADGES[key === 'open' && !L.isQuoteSent(q) ? 'draft' : key]);
+};
 
 function quoteTotal(q) {
   try {
@@ -2044,13 +2117,23 @@ function quoteDialog(clientId) {
   ]);
 }
 
+function setQuoteSent(quote, sent) {
+  update(() => L.markQuoteSent(quote, sent ? today : ''));
+}
+
 function quoteRow(q) {
-  const key = L.quoteStatusKey(state, q, today);
+  const step = L.quoteStep(state, q, today);
   const visits = L.visitsOfQuote(state, q);
   const invoice = state.invoices.find((i) => i.id === q.invoiceId);
-  let action = null;
-  if (key === 'accepted') action = visits.length ? ['Factuur maken', () => invoiceQuote(q)] : ['Werk inplannen', () => jobDialog({ date: today, clientId: q.clientId, quote: q })];
+  const complete = q.lines.length && quoteTotal(q) !== 'nog niet volledig';
+  const action = {
+    draft: complete ? ['Markeer als doorgestuurd', () => setQuoteSent(q, true)] : null,
+    sent: ['Klant is akkoord', () => update(() => Object.assign(q, { status: 'accepted', decided: today }))],
+    accepted: ['Werk inplannen', () => jobDialog({ date: today, clientId: q.clientId, quote: q })],
+    workorder: ['Factuur maken', () => invoiceQuote(q)],
+  }[step];
   return {
+    clientId: q.clientId,
     href: `offerte/${q.id}`,
     title: clientName(q.clientId),
     sub: sentence(q.title, q.number, L.fmtDate(q.date)),
@@ -2066,20 +2149,21 @@ function quoteRow(q) {
 
 function viewQuotes() {
   const all = [...state.quotes].reverse();
-  const inGroup = (test) => all.filter((q) => test(L.quoteStatusKey(state, q, today), q)).map(quoteRow);
-  const hasWorkOrder = (q) => L.visitsOfQuote(state, q).length > 0;
+  const rows = (step) => all.filter((q) => L.quoteStep(state, q, today) === step).map(quoteRow);
   return {
-    title: 'Offertes',
-    kicker: 'Prijsvoorstel vóór het werk',
+    title: 'Opvolging',
+    kicker: 'Offertes: prijsvoorstel vóór het werk',
     nodes: followUp({
       view: 'offertes',
-      create: btn('+ Nieuwe offerte', () => quoteDialog(), 'btn primary'),
+      create: btn('+ Nieuwe offerte', () => quoteDialog(followClient || undefined), 'btn primary'),
       empty: 'Nog geen offertes. Een offerte is een prijsvoorstel vóór je aan het werk begint.',
       groups: [
-        { title: 'Wacht op akkoord', rows: inGroup((key) => key === 'open' || key === 'expired') },
-        { title: 'Akkoord, nog geen werkbon', rows: inGroup((key, q) => key === 'accepted' && !hasWorkOrder(q)) },
-        { title: 'Akkoord, werkbon gemaakt, nog te factureren', rows: inGroup((key, q) => key === 'accepted' && hasWorkOrder(q)) },
-        { title: 'Afgehandeld', rows: inGroup((key) => key === 'invoiced' || key === 'declined'), done: true },
+        { key: 'draft', title: 'Nog niet doorgestuurd', rows: rows('draft') },
+        { key: 'sent', title: 'Doorgestuurd, nog niet bevestigd', short: 'Niet bevestigd', rows: rows('sent') },
+        { key: 'accepted', title: 'Bevestigd, nog geen werkbon', short: 'Geen werkbon', rows: rows('accepted') },
+        { key: 'workorder', title: 'Werkbon gemaakt', rows: rows('workorder') },
+        { key: 'invoiced', title: 'Gefactureerd', rows: rows('invoiced'), done: true },
+        { key: 'declined', title: 'Niet doorgegaan', rows: rows('declined'), done: true },
       ],
     }),
   };
@@ -2192,7 +2276,10 @@ function viewQuote(id) {
           ...visits.map((v) => [`bon/${v.id}`, `Werkbon ${L.fmtDay(v.date)}`]),
           invoice ? [`factuur/${invoice.id}`, `Factuur ${invoice.number}`] : null,
         ]),
-        problem ? h('div', { class: 'note warn' }, problem) : pdfActions(doc, state.settings.logoId),
+        problem ? h('div', { class: 'note warn' }, problem) : [
+          pdfActions(doc, state.settings.logoId, () => setQuoteSent(quote, true)),
+          sentControl(L.isQuoteSent(quote) ? quote.sent : null, (sent) => setQuoteSent(quote, sent)),
+        ],
         key === 'open' || key === 'expired' ? [
           h('h2', null, 'Wat zei de klant?'),
           h('div', { class: 'row' },
@@ -2220,6 +2307,7 @@ function viewQuote(id) {
 /* ---------- back-up ---------- */
 
 async function makeBackup() {
+  if (inDemo()) return;
   if (saving) await saving;
   const photos = await db.allPhotos();
   const data = { app: 'tuinplanner', version: 1, exportedAt: today, state: { ...state, sync: undefined, settings: { ...state.settings, lastBackup: today } }, photos };
@@ -2250,6 +2338,7 @@ async function makeBackup() {
 }
 
 async function restoreBackup(file) {
+  if (inDemo()) return;
   let parsed;
   try {
     parsed = JSON.parse(await file.text());
@@ -2323,6 +2412,7 @@ const COMPANY_FIELDS = [
 ];
 
 async function setLogo(file) {
+  if (inDemo()) return;
   if (!['image/png', 'image/jpeg', 'image/svg+xml'].includes(file.type)) throw new Error('Kies een PNG-, JPG- of SVG-bestand.');
   const data = await downscale(file, 600, 'image/png');
   const id = L.newId('logo');
@@ -2382,12 +2472,7 @@ function viewSettings() {
     },
   });
   const restore = fileButton('Back-up terugzetten', { accept: '.json,application/json' }, restoreBackup);
-  const example = () => {
-    const load = () => { update(() => L.addExampleData(state, today)); toast('Voorbeeldgegevens toegevoegd.'); };
-    if (state.clients.length) confirmDialog('Voorbeeldgegevens toevoegen?', 'Er komen 4 voorbeeldklanten bij je bestaande klanten.', 'Toevoegen', load);
-    else load();
-  };
-  const wipe = () => confirmDialog('Alles wissen?', state.sync
+  const wipe = () => !inDemo() && confirmDialog('Alles wissen?', state.sync
     ? 'Alles op dit toestel wordt gewist en het toestel wordt losgekoppeld. De gegevens op de server blijven staan.'
     : 'Alle klanten, planning, werkbonnen, facturen, foto\'s en instellingen op dit toestel worden definitief gewist. Maak eerst een back-up.', 'Alles wissen', async () => {
     await db.replaceAll(L.defaultState(), {});
@@ -2427,7 +2512,8 @@ function viewSettings() {
         // Restoring would overwrite what other devices share.
         state.sync ? muted('Terugzetten kan niet zolang dit toestel gekoppeld is.') : restore),
       card(h('h2', null, 'Gegevens'),
-        state.sync ? null : btn('Voorbeeldgegevens laden', example),
+        demo ? btn('Voorbeeld stoppen', stopDemo) : btn('Voorbeeld bekijken', startDemo),
+        muted('Verzonnen offertes, werkbonnen en facturen in elke status. Je eigen gegevens blijven ongemoeid.'),
         btn('Alles wissen', wipe, 'btn danger')),
       ]),
     ],
@@ -2470,7 +2556,7 @@ async function start() {
   document.addEventListener('focusout', () => setTimeout(showRemote, 100));
   // Coming back to the app: pick up a new day or changes from another window.
   document.addEventListener('visibilitychange', async () => {
-    if (document.visibilityState !== 'visible' || document.querySelector('dialog')) return;
+    if (demo || document.visibilityState !== 'visible' || document.querySelector('dialog')) return;
     syncNow();
     const stored = await db.load();
     const changed = stored && stored.rev !== state.rev && !saving;

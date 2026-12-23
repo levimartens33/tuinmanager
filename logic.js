@@ -767,6 +767,32 @@ export function quoteText(state, quote) {
   };
 }
 
+/* ---------- follow-up ---------- */
+
+// The app cannot see whether a message really left, so "sent" is a mark the gardener can set and undo.
+// An offerte that changed after it was sent counts as not sent.
+const quoteContent = (q) => JSON.stringify([q.title, q.date, q.validUntil, q.vatMode, q.lines.map((l) => [l.desc, l.qty, l.unit, l.price])]);
+export const isQuoteSent = (quote) => Boolean(quote.sent) && quote.sentAs === quoteContent(quote);
+
+export function markQuoteSent(quote, date) {
+  Object.assign(quote, { sent: date || null, sentAs: date ? quoteContent(quote) : null });
+}
+
+/** 'draft' | 'sent' | 'accepted' | 'workorder' | 'invoiced' | 'declined' */
+export function quoteStep(state, quote, today) {
+  const key = quoteStatusKey(state, quote, today);
+  if (key === 'invoiced' || key === 'declined') return key;
+  if (key === 'accepted') return visitsOfQuote(state, quote).length ? 'workorder' : 'accepted';
+  return isQuoteSent(quote) ? 'sent' : 'draft';
+}
+
+/** 'unsent' | 'sent' | 'overdue' | 'paid' */
+export function invoiceStep(inv, today) {
+  if (inv.paid) return 'paid';
+  if (!inv.sent) return 'unsent';
+  return invoiceStatusKey(inv, today) === 'overdue' ? 'overdue' : 'sent';
+}
+
 /* ---------- state and backup ---------- */
 
 export function defaultState() {
@@ -894,4 +920,55 @@ export function addExampleData(state, today) {
   });
   s.welcomed = true;
   generateVisits(state, today);
+}
+
+/**
+ * A separate set of invented data with an offerte, werkbon and factuur in every status. The app shows
+ * it without ever saving it, so it cannot mix with real data or use real invoice numbers.
+ */
+export function demoState(today) {
+  const state = defaultState();
+  addStandardMaterials(state);
+  addExampleData(state, today);
+  // Only the hand-made werkbonnen below, so every list stays short.
+  state.tasks = [];
+  state.visits = [];
+  const [a, b, c, d] = state.clients.map((x) => x.id);
+  const day = (n) => addDays(today, n);
+  const work = (id, clientId, offset, desc, extra = {}) => {
+    const visit = makeVisit({ id, clientId, desc, date: day(offset), hours: 3, billing: 'hourly', priceCents: null, touched: true, ...extra });
+    state.visits.push(visit);
+    return visit;
+  };
+  const done = { status: 'done', minutes: 180 };
+  const offer = (clientId, title, price, extra = {}) => {
+    const quote = newQuote(state, { clientId, title, today: day(-12) });
+    Object.assign(quote, { lines: [{ id: newId('l'), desc: title, qty: '1', unit: 'stuk', price }], ...extra });
+    state.quotes.push(quote);
+    return quote;
+  };
+  const accepted = { status: 'accepted', decided: day(-8) };
+  offer(a, 'Nieuwe omheining', '1450');
+  markQuoteSent(offer(b, 'Aanleg terras', '2850'), day(-6));
+  offer(c, 'Haag aanplanten', '920', accepted);
+  work('demo-v1', d, 5, 'Borders heraanleggen', { quoteId: offer(d, 'Borders heraanleggen', '1340', accepted).id });
+  offer(a, 'Vijver opkuisen', '250', { status: 'declined', decided: day(-3) });
+
+  work('demo-v2', a, -2, 'Gazon verticuteren');
+  work('demo-v3', b, 0, 'Haag snoeien');
+  work('demo-v4', c, -4, 'Onkruid wieden', done);
+
+  const bill = (draft, date, extra) => Object.assign(finaliseInvoice(state, { ...draft, date, dueDate: addDays(date, 14) }), extra);
+  const fromWork = (id, clientId, offset, desc, date, extra) => {
+    work(id, clientId, offset, desc, done);
+    bill(makeDraft(state, clientId, [id], today), date, extra);
+  };
+  fromWork('demo-v5', d, -5, 'Bladeren ruimen', day(-3), {});
+  fromWork('demo-v6', a, -9, 'Snoeiwerk', day(-6), { sent: day(-5) });
+  fromWork('demo-v7', b, -35, 'Winterklaar maken', day(-30), { sent: day(-29) });
+  fromWork('demo-v8', c, -40, 'Gazon bemesten', day(-38), { sent: day(-38), paid: day(-25) });
+  const boundary = offer(b, 'Boomstronk uitfrezen', '380', accepted);
+  markQuoteSent(boundary, day(-11));
+  bill(makeQuoteDraft(state, boundary.id, [], today), day(-1), {});
+  return state;
 }

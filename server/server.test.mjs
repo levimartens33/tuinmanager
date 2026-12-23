@@ -157,6 +157,17 @@ test('the server numbers invoices and refuses to bill a visit twice', async (t) 
   assert.equal(b.state.invoices[0].paid, today);
   assert.notEqual(b.state.invoices[0].totalCents, 1);
   assert.notEqual(a.state.invoices[0].totalCents, 1);
+  // The mark "doorgestuurd" travels too, and a payment noted elsewhere leaves it alone.
+  a.state.invoices[1].sent = today;
+  await sync(a);
+  b.state.invoices[1].paid = today;
+  await sync(b);
+  await sync(a);
+  assert.deepEqual([a.state.invoices[1].sent, a.state.invoices[1].paid, b.state.invoices[1].sent], [today, today, today]);
+  a.state.invoices[1].sent = null;
+  await sync(a);
+  await sync(b);
+  assert.equal(b.state.invoices[1].sent, null);
 });
 
 test('a second import is refused', async (t) => {
