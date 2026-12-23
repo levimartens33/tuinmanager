@@ -283,7 +283,6 @@ async function connect(name, password) {
       fresh.sync = S.connection(token, name, fresh);
       await db.replaceAll(fresh, {});
       await reload();
-      billSelection = new Set();
       await finish();
     }, true);
   }
@@ -296,6 +295,7 @@ function conflictSubject(key) {
   const [type, id] = key.split(':');
   if (type === 'client') return clientName(id);
   if (type === 'settings') return 'Instellingen';
+  if (type === 'staff') return state.staff.find((p) => p.id === id)?.name || 'Medewerker';
   const item = (type === 'visit' ? state.visits : state.tasks).find((x) => x.id === id);
   return item ? `${clientName(item.clientId)} – ${item.desc}${item.date ? ` (${L.fmtDate(item.date)})` : ''}` : 'Verwijderd item';
 }

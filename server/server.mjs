@@ -113,7 +113,7 @@ export function sync(db, { since = 0, changes = [], dismiss = [], quotes = false
     const pushed = new Set();
     const changedTasks = new Set();
     // Tasks and clients first, so that visits of a removed task are recognised.
-    const order = (c) => ['settings', 'client', 'task', 'visit', 'invoice', 'quote'].indexOf(splitKey(c.key)[0]);
+    const order = (c) => ['settings', 'staff', 'client', 'task', 'visit', 'invoice', 'quote'].indexOf(splitKey(c.key)[0]);
     for (const change of [...changes].sort((a, b) => order(a) - order(b))) {
       const { key } = change;
       const [type] = splitKey(key);
@@ -122,6 +122,8 @@ export function sync(db, { since = 0, changes = [], dismiss = [], quotes = false
       const current = parse(row);
       // An app that does not know offertes yet reports them as removed.
       if (type === 'quote' && change.data === null && !quotes) continue;
+      // Staff are never deleted, only marked as removed: a missing one is an app that does not know them.
+      if (type === 'staff' && change.data === null) continue;
       if (type === 'invoice') {
         // Invoices are made by the server; only the marks "betaald" and "doorgestuurd" may change.
         if (current && change.data) {
@@ -210,7 +212,7 @@ export function importBackup(db, data) {
     for (const [id, photo] of Object.entries(photos)) putPhoto(db, id, photo);
     const s = state.settings;
     putRecord(db, 'settings:settings', Object.fromEntries(SHARED_SETTINGS.map((k) => [k, s[k]])));
-    for (const [type, list] of [['client', 'clients'], ['task', 'tasks'], ['visit', 'visits'], ['invoice', 'invoices'], ['quote', 'quotes']]) {
+    for (const [type, list] of [['client', 'clients'], ['task', 'tasks'], ['visit', 'visits'], ['invoice', 'invoices'], ['quote', 'quotes'], ['staff', 'staff']]) {
       for (const x of state[list]) putRecord(db, `${type}:${x.id}`, x);
     }
     return { ok: true };

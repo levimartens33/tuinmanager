@@ -37,7 +37,7 @@ export const login = (name, password, label) => call('POST', 'login', null, { na
 
 /** A connection whose base equals the given state: nothing to send, everything to receive. */
 export const connection = (token, user, state) => ({
-  token, user, quotes: true, seq: 0, base: clone(Object.fromEntries(toRecords(state))), uploaded: [], conflicts: [], dismiss: [],
+  token, user, quotes: true, staff: true, seq: 0, base: clone(Object.fromEntries(toRecords(state))), uploaded: [], conflicts: [], dismiss: [],
 });
 
 /** First device: sends everything it has to the empty server. */
@@ -80,6 +80,11 @@ export async function exchange(state, current) {
   if (!link.quotes) {
     for (const key of Object.keys(link.base)) if (key.startsWith('quote:')) delete link.base[key];
     Object.assign(link, { seq: 0, quotes: true });
+  }
+  // The same for staff.
+  if (!link.staff) {
+    for (const key of Object.keys(link.base)) if (key.startsWith('staff:')) delete link.base[key];
+    Object.assign(link, { seq: 0, staff: true });
   }
   const sent = localChanges(state, link.base);
   const dismiss = [...link.dismiss];

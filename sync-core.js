@@ -6,7 +6,7 @@ import { hasWork } from './logic.js';
 export const SHARED_SETTINGS = [
   'company', 'logoId', 'rateCents', 'paymentDays', 'vatMode', 'footer', 'counters', 'proef', 'proefNext', 'materials', 'materialsSeeded',
 ];
-const LISTS = { client: 'clients', task: 'tasks', visit: 'visits', invoice: 'invoices', quote: 'quotes' };
+const LISTS = { client: 'clients', task: 'tasks', visit: 'visits', invoice: 'invoices', quote: 'quotes', staff: 'staff' };
 export const TYPES = ['settings', ...Object.keys(LISTS)];
 
 export const clone = (x) => (x === undefined ? undefined : JSON.parse(JSON.stringify(x)));

@@ -326,3 +326,26 @@ test('a werkbon billed in parts by one device leaves the rest for the other, nev
     server.close();
   }
 });
+
+test('staff and assignments reach the other device, and an app without staff cannot remove them', async (t) => {
+  const { server, call, token, a, b, sync: run } = await twoDevices();
+  t.after(() => server.close());
+  a.state.staff.push({ id: 'p1', name: 'A', phone: '0470', color: '', active: true, removed: false });
+  Object.assign(visit(a), { staff: ['p1'], touched: true });
+  a.state.tasks[0].staff = ['p1'];
+  await run(a);
+  await run(b);
+  assert.equal(b.state.staff[0].name, 'A');
+  assert.deepEqual(visitById(b, visit(a).id).staff, ['p1']);
+  assert.deepEqual(b.state.tasks.find((x) => x.id === a.state.tasks[0].id).staff, ['p1']);
+  // An app from before staff received the record but reports it as removed.
+  await call('POST', 'sync', token, { since: 0, changes: [{ key: 'staff:p1', base: b.state.staff[0], data: null }] });
+  await run(a);
+  assert.equal(a.state.staff.length, 1);
+  L.removeStaff(b.state, 'p1');
+  await run(b);
+  await run(a);
+  assert.equal(a.state.staff[0].removed, true);
+  assert.equal(a.state.staff[0].phone, '');
+  assert.deepEqual(a.state.tasks[0].staff, []);
+});
