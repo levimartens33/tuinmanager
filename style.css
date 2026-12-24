@@ -303,6 +303,12 @@ a.note::after { position: static; transform: none; }
 .more-fields summary::before { content: "›" / ""; font-size: 24px; line-height: 1; }
 .more-fields[open] summary::before { transform: rotate(90deg); }
 
+.date-row { display: flex; gap: 8px; max-width: 420px; }
+.date-row input { flex: 1; min-width: 0; }
+.date-row input:disabled { background: var(--soft); }
+.date-row .btn { flex: none; }
+.date-row .btn.primary { padding: 8px 16px; }
+
 /* The actions of a document: one column, one width. */
 .act { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 420px; }
 .act .btn:not(.link) { width: 100%; min-height: 48px; padding: 8px 14px; }

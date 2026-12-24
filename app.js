@@ -743,6 +743,20 @@ function moveTo(v, date) {
   });
 }
 
+/** A date on a werkbon with its button beside it. `set` also gets '' when the date is emptied. */
+function dateField(label, value, set, button, hint, attrs = {}) {
+  const control = input(value, { type: 'date', 'aria-label': label, ...attrs });
+  // A typed date passes through half-filled values, so it counts when you leave the field or press Enter.
+  let typing = false;
+  const typed = () => { if (typing) { typing = false; set(control.value); } };
+  control.addEventListener('pointerdown', () => { typing = false; });
+  control.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); typed(); } else if (e.key !== 'Tab') typing = true; });
+  control.addEventListener('change', () => { if (!typing) set(control.value); });
+  control.addEventListener('blur', typed);
+  return h('div', { class: 'field' }, h('span', { class: 'label' }, label),
+    h('div', { class: 'date-row' }, control, button), hint ? h('span', { class: 'muted' }, hint) : null);
+}
+
 function removeVisit(v, after) {
   confirmDialog('Werkbon verwijderen?', `${clientName(v.clientId)} – ${v.desc} op ${L.fmtDayYear(v.date)}. Alleen deze werkbon wordt verwijderd, ingevulde gegevens en foto's gaan verloren.`, 'Verwijderen', async () => {
     if (state.timer?.visitId === v.id) state.timer = null;
@@ -963,7 +977,7 @@ function jobDialog({ date, clientId, visit, quote }) {
   const billing = billingFields(visit || {}, client.value);
   const people = staffPicker(visit ? visit.staff : filteredStaff());
   client.addEventListener('change', () => billing.setClient(client.value));
-  const title = visit ? 'Planning wijzigen' : 'Werkbon inplannen';
+  const title = visit ? 'Werkbon aanpassen' : 'Werkbon inplannen';
   dialog(title, h('div', { class: 'stack' },
     recurring ? h('div', { class: 'note' }, 'Deze werkbon komt uit terugkerend onderhoud. Je wijzigt alleen deze werkbon. De reeks pas je aan op de klantfiche.') : null,
     quote ? muted(`Voor offerte ${quote.number}. De prijs staat in de offerte.`) : null,
@@ -1826,7 +1840,7 @@ function viewWorkOrder(id) {
   const running = state.timer?.visitId === v.id;
 
   const time = card(
-    h('div', { class: 'between' }, h('h2', null, 'Gewerkte tijd'), h('span', { class: 'muted' }, `${L.decStr(v.hours)} u gepland`)),
+    h('div', { class: 'between' }, h('h2', null, 'Gewerkte uren'), h('span', { class: 'muted' }, `${L.decStr(v.hours)} u gepland`)),
     locked ? null : btn(running ? elapsedText() : 'Start de klok', () => {
       if (running) stopTimer();
       else {
@@ -1966,18 +1980,17 @@ function viewWorkOrder(id) {
     } else if (!locked) finishVisit(v, date);
     else if (date !== v.date) update(() => { v.date = date; v.touched = true; });
   };
-  const doneOn = input(locked ? v.date : '', { type: 'date', max: today, disabled: invoices.length > 0 });
-  // A typed date passes through half-filled values, so it counts when you leave the field or press Enter.
-  let typing = false;
-  const typed = () => { if (typing) { typing = false; setDone(doneOn.value); } };
-  doneOn.addEventListener('pointerdown', () => { typing = false; });
-  doneOn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); typed(); } else if (e.key !== 'Tab') typing = true; });
-  doneOn.addEventListener('change', () => { if (!typing) setDone(doneOn.value); });
-  doneOn.addEventListener('blur', typed);
-  const doneDate = h('div', { class: 'act' },
-    field('Uitgevoerd op', doneOn, locked ? (invoices.length ? 'Ligt vast: dit werk staat op een factuur.' : null) : `Gepland op ${L.fmtDayYear(v.date)}.`),
-    locked ? (invoices.length ? null : btn('Datum wissen', () => setDone('')))
-      : btn('Vandaag uitgevoerd', () => setDone(today), 'btn primary big-action'));
+  const planned = locked ? v.plannedDate || v.date : v.date;
+  const dates = card(
+    dateField('Datum planning', planned, (date) => {
+      if (L.isDate(date) && date !== v.date) moveTo(v, date);
+      else if (!date) render();
+    }, null, null, { disabled: locked }),
+    dateField('Datum uitgevoerd', locked ? v.date : '', setDone,
+      !locked ? btn('Vandaag', () => setDone(today), 'btn primary')
+        : invoices.length ? null : btn('×', () => setDone(''), 'btn step', { 'aria-label': 'Datum uitgevoerd wissen' }),
+      locked && invoices.length ? 'Ligt vast: dit werk staat op een factuur.' : null,
+      { max: today, disabled: invoices.length > 0 }));
   // A released proef invoice can still be looked up.
   const released = !invoices.length && state.invoices.find((i) => i.id === v.invoiceId);
   return {
@@ -2000,7 +2013,7 @@ function viewWorkOrder(id) {
         address(client) ? routeLink(address(client)) : null,
         client.phone ? h('a', { class: 'btn', href: telHref(client.phone) }, 'Bellen') : null,
         h('a', { class: 'btn', href: `#klant/${client.id}` }, 'Klantfiche')) : null,
-      time, crew, checks, materials,
+      dates, time, crew, checks, materials,
       ], [
       card(h('h2', null, "Foto's"), photoBlock('before', 'Voor'), photoBlock('after', 'Na')),
       card(field('Opmerkingen', remarks)),
@@ -2009,10 +2022,8 @@ function viewWorkOrder(id) {
       locked ? signatureCard(signature)
         : v.signature ? h('div', { class: 'note warn' }, `${v.signature.name} tekende deze werkbon op ${L.fmtDate(v.signature.date)}. Wijzig je iets aan het werk, dan telt die handtekening niet meer.`) : null,
       locked && !open.length ? h('div', { class: 'note' }, 'Afgesloten: alles staat op een factuur.') : null,
-      doneDate,
-      !locked ? actionBlock([
-        btn('Planning wijzigen', () => jobDialog({ visit: v })),
-      ], [
+      !locked ? actionBlock(null, [
+        btn('Werkbon aanpassen', () => jobDialog({ visit: v })),
         unlink,
         btn('Werkbon verwijderen', () => removeVisit(v, () => go(bonFrom)), 'btn danger'),
       ]) : actionBlock([
