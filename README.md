@@ -89,4 +89,4 @@ Wis je de browsergegevens of verlies je de telefoon zonder back-up, dan is alles
 - **Proefmodus** staat standaard aan. Facturen krijgen dan het stempel PROEF en een aparte nummering.
 - Facturen aan klanten met een btw-nummer moeten sinds 2026 via **Peppol**. Dat doet deze app niet.
 - Dit is een prototype: laat de factuurlay-out en btw-keuzes door je boekhouder nakijken voor je ze echt gebruikt.
-- Gebruik de app op één toestel. Er is geen synchronisatie.
+- Zonder eigen server gebruik je de app op één toestel. Met de synchronisatieserver (zie `server/INSTALL.md`) delen gsm en computer dezelfde gegevens. Dit is een testversie.

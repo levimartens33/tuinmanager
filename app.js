@@ -1,6 +1,7 @@
 // UI. All user text goes into the DOM as text nodes (never innerHTML).
 import * as L from './logic.js';
 import * as db from './store.js';
+import * as S from './sync.js';
 import { invoicePdf } from './pdf.js';
 
 let state = L.defaultState();
@@ -191,6 +192,7 @@ function persist() {
         dirty = false;
         await db.save(state);
       }
+      scheduleSync();
       return true;
     } catch (err) {
       dirty = false;
@@ -217,6 +219,189 @@ function update(fn) {
   render();
 }
 
+/* ---------- synchronisation ---------- */
+
+let syncAvailable = false;
+let syncing = null;
+let syncTimer = null;
+let renderPending = false;
+
+function scheduleSync() {
+  if (!state.sync || syncing || !S.localChanges(state, state.sync.base).length && !state.sync.dismiss.length) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => syncNow(), 2000);
+}
+
+const typing = () => document.activeElement?.matches('input:not([type=checkbox]), textarea, select');
+
+/** Screens with unsaved form fields are not rebuilt under the user's hands. */
+function showRemote() {
+  renderPending = renderPending && !!state.sync;
+  const note = document.getElementById('sync-status');
+  if (note) note.textContent = syncText();
+  if (!renderPending || document.querySelector('dialog') || typing() || /view-(instellingen|bedrijf|setup|concept)/.test($main.className)) return;
+  renderPending = false;
+  render();
+}
+
+/** Returns true when server and device are in step. Not while typing, so nothing changes under the cursor. */
+function syncNow(force = false) {
+  if (!state.sync || (!force && typing())) return Promise.resolve(false);
+  syncing ||= (async () => {
+    try {
+      const at = state;
+      const { changed, stale } = await S.exchange(at, () => state);
+      if (stale) return false;
+      renderPending ||= changed;
+      Object.assign(S.status, { at: new Date(), error: '', auth: false });
+      renderPending = ensureMaterials() || renderPending;
+      await persist();
+      await S.fetchPhotos(state);
+      renderBrand();
+      return true;
+    } catch (err) {
+      Object.assign(S.status, { error: err.message, auth: err.status === 401 });
+      return false;
+    } finally {
+      syncing = null;
+      showRemote();
+    }
+  })();
+  // Anything edited while this round was under way goes along in the next one.
+  return syncing.then((ok) => { if (ok) scheduleSync(); return ok; });
+}
+
+function syncText() {
+  if (!state.sync) return '';
+  const waiting = S.localChanges(state, state.sync.base).length;
+  const queue = waiting ? ` ${waiting === 1 ? '1 wijziging wacht' : `${waiting} wijzigingen wachten`}.` : '';
+  if (S.status.error) return `${S.status.error}${queue}`;
+  if (!S.status.at) return `Nog niet gesynchroniseerd.${queue}`;
+  return `Gesynchroniseerd om ${S.status.at.toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' })}.${queue}`;
+}
+
+async function connect(name, password) {
+  const label = wide.matches ? 'computer' : 'gsm';
+  const { token, empty } = await S.login(name, password, label);
+  // Signing in again keeps what is still waiting to be sent.
+  if (state.sync) {
+    state.sync.token = token;
+    state.sync.user = name;
+    await persist();
+    await syncNow(true);
+    render();
+    return;
+  }
+  // Seeding the materials waits for the first answer of this connection.
+  S.status.at = null;
+  const finish = async () => {
+    state.settings.welcomed = true;
+    await persist();
+    await syncNow(true);
+    render();
+    toast('Verbonden met de server.');
+  };
+  if (empty) {
+    // Filling the server with nothing would later replace the real data on other devices.
+    const bare = !state.clients.length && !state.invoices.length;
+    confirmDialog(bare ? 'Leeg beginnen op de server?' : 'Server vullen?', bare
+      ? 'De server en dit toestel zijn nog leeg. Staan je gegevens in een andere app, kies dan Annuleren, zet daar eerst de back-up van terug en verbind daarna.'
+      : `De server is nog leeg. De gegevens van dit toestel (${state.clients.length} klanten, ${state.invoices.length} facturen) worden de gemeenschappelijke gegevens.`, bare ? 'Leeg beginnen' : 'Vullen', async () => {
+      await S.upload(token, state);
+      state.sync = S.connection(token, name, state);
+      state.sync.uploaded = Object.keys(await db.allPhotos());
+      await finish();
+    });
+  } else {
+    confirmDialog('Gegevens van de server ophalen?', `Alles op dit toestel wordt vervangen door wat op de server staat (nu op dit toestel: ${state.clients.length} klanten, ${state.invoices.length} facturen). Maak eerst een back-up als je iets wilt houden.`, 'Vervangen', async () => {
+      const fresh = L.defaultState();
+      fresh.settings.welcomed = true;
+      fresh.sync = S.connection(token, name, fresh);
+      await db.replaceAll(fresh, {});
+      await reload();
+      await finish();
+    }, true);
+  }
+}
+
+const FIELD_NAMES = { desc: 'omschrijving', date: 'datum', hours: 'geplande uren', minutes: 'gewerkte tijd (min)', remarks: 'opmerkingen', name: 'naam', phone: 'telefoon', street: 'straat', city: 'gemeente', zip: 'postcode', notes: 'notities', priceCents: 'prijs (cent)', rateCents: 'uurtarief (cent)', status: 'status', done: 'afgevinkt', qty: 'aantal', signature: 'handtekening', reminded: 'herinnerd op' };
+const shown = (x) => (x === null || x === '' ? '(leeg)' : x.path && x.of ? `handtekening van ${x.name}` : typeof x === 'object' ? JSON.stringify(x).slice(0, 80) : String(x));
+
+function conflictSubject(key) {
+  const [type, id] = key.split(':');
+  if (type === 'client') return clientName(id);
+  if (type === 'settings') return 'Instellingen';
+  if (type === 'staff') return state.staff.find((p) => p.id === id)?.name || 'Medewerker';
+  const item = (type === 'visit' ? state.visits : state.tasks).find((x) => x.id === id);
+  return item ? `${clientName(item.clientId)} – ${item.desc}${item.date ? ` (${L.fmtDate(item.date)})` : ''}` : 'Verwijderd item';
+}
+
+function dismissConflict(conflict) {
+  state.sync.conflicts = state.sync.conflicts.filter((c) => c.id !== conflict.id);
+  state.sync.dismiss.push(conflict.id);
+}
+
+function connectDialog() {
+  const name = input('', { autocapitalize: 'none', autocomplete: 'username' });
+  const password = input('', { type: 'password', autocomplete: 'current-password' });
+  dialog('Verbinden met de server', h('div', { class: 'stack' }, field('Naam', name), field('Wachtwoord', password)), [
+    { label: 'Verbinden', cls: 'btn primary', run: () => connect(name.value.trim(), password.value) },
+    { label: 'Annuleren' },
+  ]);
+}
+
+function syncCard() {
+  if (demo || (!syncAvailable && !state.sync)) return null;
+  const name = input(state.sync?.user, { autocapitalize: 'none', autocomplete: 'username' });
+  const password = input('', { type: 'password', autocomplete: 'current-password' });
+  const signIn = btn(state.sync ? 'Opnieuw aanmelden' : 'Verbinden', async () => {
+    try {
+      await connect(name.value.trim(), password.value);
+    } catch (err) {
+      toast(err.message);
+    }
+  }, 'btn primary');
+  const form = [field('Naam', name), field('Wachtwoord', password), signIn];
+  if (!state.sync) return card(h('h2', null, 'Synchronisatie'), muted('Gebruik dezelfde gegevens op gsm en computer.'), form);
+  const disconnect = () => confirmDialog('Loskoppelen?', 'De gegevens blijven op dit toestel staan, maar worden niet meer uitgewisseld.', 'Loskoppelen', async () => {
+    await S.logout(state.sync.token).catch(() => {});
+    delete state.sync;
+    await persist();
+    render();
+  }, true);
+  return card(
+    h('h2', null, 'Synchronisatie'),
+    h('p', { id: 'sync-status' }, syncText()),
+    S.status.auth ? form : btn('Nu synchroniseren', async () => { await syncNow(true); render(); }),
+    state.sync.conflicts.length ? [
+      h('h2', null, 'Conflicten'),
+      muted('Op twee toestellen verschillend aangepast. De laatst ontvangen waarde staat nu in de app.'),
+      state.sync.conflicts.map((c) => h('div', { class: 'note' },
+        h('p', null, h('strong', null, conflictSubject(c.key)), `: ${c.path.map((p) => FIELD_NAMES[p] || p).join(' › ')}`),
+        muted(`Nu: ${shown(c.kept)}. Andere: ${shown(c.other)}.`),
+        h('div', { class: 'row' },
+          btn('Andere terugzetten', () => update(() => {
+            if (S.restoreValue(state, c)) dismissConflict(c);
+            else toast('Dit item bestaat niet meer.');
+          })),
+          btn('Zo laten', () => update(() => dismissConflict(c)))))),
+    ] : null,
+    btn('Loskoppelen', disconnect, 'btn link'));
+}
+
+/** Numbers come from the server, so this needs a connection. */
+async function finaliseOnServer(draft) {
+  draft.requestId ||= L.newId('r');
+  await persist();
+  if (!await syncNow(true)) throw new Error(`Een factuur definitief maken kan alleen online. ${S.status.error}`);
+  const { id } = await S.finalise(state.sync.token, draft.requestId, draft);
+  state.draft = null;
+  await persist();
+  await syncNow(true);
+  history.replaceState(null, '', '#facturen');
+  go(state.invoices.some((i) => i.id === id) ? `factuur/${id}` : 'facturen');
+}
+
 /* ---------- lookups ---------- */
 
 const clientById = (id) => state.clients.find((c) => c.id === id);
@@ -230,6 +415,7 @@ const telHref = (phone) => `tel:${phone.replace(/[^\d+]/g, '')}`;
 const routeLink = (where) => h('a', { class: 'btn', href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(where)}`, target: '_blank', rel: 'noopener noreferrer' }, 'Route');
 
 async function startDemo() {
+  if (syncing) await syncing;
   if (saving) await saving;
   demo = true;
   state = L.demoState(today);
@@ -254,8 +440,12 @@ function inDemo() {
   return demo;
 }
 
+/** A connected device waits for the server first, so a removed standard material stays removed. */
 function ensureMaterials() {
-  if (L.addStandardMaterials(state)) persist();
+  if (state.sync && !S.status.at) return false;
+  const added = L.addStandardMaterials(state);
+  if (added) persist();
+  return added;
 }
 
 function ensureVisits(until) {
@@ -2352,8 +2542,8 @@ function viewDraft() {
     },
   });
   const finalise = () => {
-    let number = state.settings.proef ? L.proefNumber(state.settings.proefNext) : '';
-    if (!number && L.isDate(draft.date)) {
+    let number = state.sync ? '' : state.settings.proef ? L.proefNumber(state.settings.proefNext) : '';
+    if (!state.sync && !number && L.isDate(draft.date)) {
       const year = Number(draft.date.slice(0, 4));
       number = L.invoiceNumber(year, L.nextSeq(state, year));
     }
@@ -2364,6 +2554,7 @@ function viewDraft() {
       ...(state.settings.company.example ? [] : ['iban', 'vat'].map((key) => L.companyHint(key, state.settings.company[key]))),
     ].filter(Boolean).join(' '), 'Definitief maken', async () => {
       if (state.draft !== draft) throw new Error('Het concept is ondertussen gewijzigd.');
+      if (state.sync) { await finaliseOnServer(draft); return; }
       const invoice = L.finaliseInvoice(state, draft);
       state.draft = null;
       if (await persist()) {
@@ -2816,7 +3007,7 @@ async function makeBackup() {
   if (inDemo()) return;
   if (saving) await saving;
   const photos = await db.allPhotos();
-  const data = { app: 'tuinplanner', version: 1, exportedAt: today, state: { ...state, settings: { ...state.settings, lastBackup: today } }, photos };
+  const data = { app: 'tuinplanner', version: 1, exportedAt: today, state: { ...state, sync: undefined, settings: { ...state.settings, lastBackup: today } }, photos };
   const file = new File([JSON.stringify(data)], `tuinmanager-backup-${today}.json`, { type: 'application/json' });
   const saved = () => update(() => { state.settings.lastBackup = today; });
   const download = () => {
@@ -3011,6 +3202,7 @@ function viewSetup() {
         h('button', { type: 'submit', class: 'btn primary' }, 'Beginnen')),
       h('div', { class: 'setup-other' },
         h('h2', null, 'Gebruik je Tuinmanager al?'),
+        syncAvailable ? btn('Verbinden met de server', connectDialog) : null,
         fileButton('Back-up terugzetten', { accept: '.json,application/json' }, restoreBackup, 'btn file'),
         btn('Voorbeeld bekijken', startDemo)))],
   };
@@ -3101,7 +3293,9 @@ function viewSettings() {
     },
   });
   const restore = fileButton('Back-up terugzetten', { accept: '.json,application/json' }, restoreBackup);
-  const wipe = () => !inDemo() && confirmDialog('Alles wissen?', 'Alle klanten, planning, werkbonnen, facturen, foto\'s en instellingen op dit toestel worden definitief gewist. Maak eerst een back-up.', 'Alles wissen', async () => {
+  const wipe = () => !inDemo() && confirmDialog('Alles wissen?', state.sync
+    ? 'Alles op dit toestel wordt gewist en het toestel wordt losgekoppeld. De gegevens op de server blijven staan.'
+    : 'Alle klanten, planning, werkbonnen, facturen, foto\'s en instellingen op dit toestel worden definitief gewist. Maak eerst een back-up.', 'Alles wissen', async () => {
     await db.replaceAll(L.defaultState(), {});
     await reload();
     planDate = today;
@@ -3121,11 +3315,13 @@ function viewSettings() {
       ], [
       card(h('h2', null, 'Proefmodus'),
         h('label', { class: 'check' }, proef, h('span', null, 'Proefmodus aan (facturen zijn niet geldig)'))),
+      syncCard(),
       card(h('h2', null, 'Back-up'),
         h('p', null, s.lastBackup ? `Laatste back-up: ${L.fmtDate(s.lastBackup)}` : 'Nog geen back-up gemaakt.'),
         s.lastBackup && L.diffDays(s.lastBackup, today) > 7 ? h('div', { class: 'note warn' }, 'Ouder dan 7 dagen: maak een nieuwe.') : null,
         btn('Back-up maken', makeBackup, 'btn primary'),
-        restore),
+        // Restoring would overwrite what other devices share.
+        state.sync ? muted('Terugzetten kan niet zolang dit toestel gekoppeld is.') : restore),
       card(h('h2', null, 'Gegevens'),
         demo ? btn('Voorbeeld stoppen', stopDemo) : btn('Voorbeeld bekijken', startDemo),
         muted('Verzonnen offertes, werkbonnen en facturen in elke status. Je eigen gegevens blijven ongemoeid.'),
@@ -3178,9 +3374,18 @@ async function start() {
     const el = document.getElementById('timer');
     if (el && state.timer) el.textContent = elapsedText();
   }, 1000);
+  S.available().then((yes) => {
+    syncAvailable = yes;
+    if (yes && (!state.clients.length || $main.className === 'view-instellingen')) render();
+  });
+  syncNow();
+  setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 20000);
+  window.addEventListener('online', () => syncNow());
+  document.addEventListener('focusout', () => setTimeout(showRemote, 100));
   // Coming back to the app: pick up a new day or changes from another window.
   document.addEventListener('visibilitychange', async () => {
     if (demo || document.visibilityState !== 'visible' || document.querySelector('dialog')) return;
+    syncNow();
     const stored = await db.load();
     const changed = stored && stored.rev !== state.rev && !saving;
     const now = L.todayStr();

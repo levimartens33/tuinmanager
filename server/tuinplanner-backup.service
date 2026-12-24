@@ -1,0 +1,9 @@
+[Unit]
+Description=Tuinmanager back-up
+
+[Service]
+Type=oneshot
+User=tuinplanner
+Environment=DATA_DIR=/var/lib/tuinplanner
+ExecStart=/usr/bin/env node /opt/tuinplanner/server/admin.mjs backup /var/backups/tuinplanner
+UMask=0077

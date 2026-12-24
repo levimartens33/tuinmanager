@@ -1,7 +1,6 @@
-// Network first, cache as fallback: updates arrive when online, the app keeps working offline.
-const CACHE = 'tuinplanner-v34';
+const CACHE = 'tuinplanner-v35';
 const FILES = [
-  './', './index.html', './style.css', './app.js', './logic.js', './store.js', './pdf.js',
+  './', './index.html', './style.css', './app.js', './logic.js', './store.js', './pdf.js', './sync.js', './sync-core.js',
   './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png', './logo.svg',
 ];
 
@@ -19,17 +18,23 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-  if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== self.location.origin) return;
+  // Server data is never cached.
+  if (url.pathname.includes('/api/')) return;
+  const network = fetch(request, { cache: 'no-cache' }).then((response) => {
+    if (response.ok) {
+      const copy = response.clone();
+      event.waitUntil(caches.open(CACHE).then((c) => c.put(request, copy)));
+    }
+    return response;
+  });
+  const cached = async () => (await caches.match(request, { ignoreSearch: true }))
+    || (request.mode === 'navigate' ? caches.match('./index.html') : undefined);
+  // An unreachable server can hang for a long time: after 3 seconds the stored copy is used.
+  const slow = new Promise((done) => setTimeout(done, 3000)).then(cached).then((hit) => hit || network);
   event.respondWith(
-    fetch(request, { cache: 'no-cache' })
-      .then((response) => {
-        if (response.ok) {
-          const copy = response.clone();
-          event.waitUntil(caches.open(CACHE).then((c) => c.put(request, copy)));
-        }
-        return response;
-      })
-      .catch(async () => (await caches.match(request, { ignoreSearch: true }))
-        || (request.mode === 'navigate' ? caches.match('./index.html') : Response.error())),
+    Promise.race([network, slow]).catch(async () => (await cached()) || Response.error()),
   );
+  event.waitUntil(network.catch(() => {}));
 });
