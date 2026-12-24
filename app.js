@@ -70,6 +70,22 @@ const badge = (text, kind = '') => h('span', { class: `badge ${kind}` }, text);
 function field(label, control, hint) {
   return h('label', { class: 'field' }, h('span', { class: 'label' }, label), control, hint ? h('span', { class: 'muted' }, hint) : null);
 }
+/** Shows a hint under IBAN or btw-nummer while it looks wrong. Nothing is refused. */
+function watchCompanyField(key, el, box) {
+  if (key !== 'iban' && key !== 'vat') return;
+  const hint = h('span', { class: 'hint', id: `hint-${key}`, 'aria-live': 'polite' });
+  const show = () => {
+    hint.textContent = L.companyHint(key, el.value);
+    if (hint.textContent) el.setAttribute('aria-describedby', hint.id);
+    else el.removeAttribute('aria-describedby');
+  };
+  // Not while the number is still being typed for the first time.
+  el.addEventListener('change', show);
+  el.addEventListener('input', () => { if (hint.textContent) show(); });
+  if (el.value || el.dataset.value) show();
+  box.append(hint);
+}
+
 function input(value, attrs = {}) {
   return h('input', { type: 'text', value: value ?? '', autocomplete: 'off', ...attrs });
 }
@@ -110,7 +126,8 @@ const invalid = (control, message) => Object.assign(new Error(message), { contro
 
 /** actions: [{ label, cls, run }]. `run` returning false (or throwing) keeps the dialog open. */
 function dialog(title, body, actions) {
-  const error = h('p', { class: 'error', role: 'alert' });
+  const error = h('p', { class: 'error', role: 'alert', id: 'dialog-error' });
+  let faulty = null;
   const dlg = h('dialog', { 'aria-label': title });
   const close = () => { dlg.close(); dlg.remove(); };
   const buttons = actions.map((a) => btn(a.label, async (e) => {
@@ -118,6 +135,9 @@ function dialog(title, body, actions) {
     button.disabled = true;
     try {
       error.textContent = '';
+      faulty?.removeAttribute('aria-invalid');
+      faulty?.removeAttribute('aria-describedby');
+      faulty = null;
       form.insertBefore(error, actionBar);
       if (!a.run) { close(); return; }
       if (await a.run() !== false) close();
@@ -125,8 +145,13 @@ function dialog(title, body, actions) {
       error.textContent = err.message;
       if (err.control) {
         err.control.closest('details')?.setAttribute('open', '');
-        err.control.closest('.field')?.append(error);
-        err.control.focus();
+        const box = err.control.closest('.field, .item');
+        if (box?.classList.contains('field')) box.append(error);
+        else (box || err.control).after(error);
+        faulty = err.control;
+        faulty.setAttribute('aria-invalid', 'true');
+        faulty.setAttribute('aria-describedby', error.id);
+        (faulty.matches('input, select, textarea') ? faulty : faulty.querySelector('button, canvas, input') || faulty).focus();
       }
       error.scrollIntoView({ block: 'nearest' });
     } finally {
@@ -674,9 +699,10 @@ function monthCell(date, inMonth) {
   if (!wide.matches) {
     const late = date < today && visits.some((v) => v.status === 'open');
     const open = visits.some((v) => v.status === 'open');
-    return h('button', { type: 'button', class: `mcell${cls}`, 'aria-label': label, onclick: () => openDay(date) },
+    const status = !visits.length ? '' : late ? ', te laat' : open ? '' : ', uitgevoerd';
+    return h('button', { type: 'button', class: `mcell${cls}`, 'aria-label': `${label}${status}`, onclick: () => openDay(date) },
       h('span', null, number),
-      visits.length ? h('span', { class: `count${late ? ' late' : open ? '' : ' done'}` }, visits.length) : null);
+      visits.length ? h('span', { class: `count${late ? ' late' : open ? '' : ' done'}` }, late ? `${visits.length} !` : open ? visits.length : `✓ ${visits.length}`) : null);
   }
   const more = visits.length - MONTH_CHIPS;
   return dropTarget(h('div', { class: `mday${cls}` },
@@ -842,26 +868,26 @@ function hoursDialog({ date = today, clientId, quoteId } = {}) {
   showPlanned();
   dialog('Uitgevoerde werkbon', h('div', { class: 'stack' },
     clientField(client), quoteField, field('Datum', when), planned, field('Gewerkte uren', hours),
-    people ? [people.node, muted('De uren hierboven komen zo op de factuur, ook met meer personen.')] : null, field('Omschrijving', desc),
+    people ? [people.node, muted('Uren tellen één keer, ook met twee.')] : null, field('Omschrijving', desc),
     catalogue.length ? h('h3', null, 'Materiaal (aantal)') : null,
     amounts.map(([m, el]) => h('div', { class: 'item' }, h('span', { class: 'grow' }, `${m.name} (${m.unit})`), el)),
     h('div', { class: 'two' }, field('Ander materiaal', other), field('Prijs excl. btw (€)', otherPrice))), [
     {
       label: 'Bewaren', cls: 'btn primary', run() {
-        if (!clientById(client.value)) throw new Error('Kies een klant.');
-        if (!L.isDate(when.value) || when.value > today) throw new Error('Kies de dag waarop je gewerkt hebt.');
+        if (!clientById(client.value)) throw invalid(client, 'Kies een klant.');
+        if (!L.isDate(when.value) || when.value > today) throw invalid(when, 'Kies de dag waarop je gewerkt hebt.');
         const worked = L.parseDecimal(hours.value);
-        if (!(worked > 0 && worked <= 24)) throw new Error('Vul de gewerkte uren in (bv. 3,5).');
+        if (!(worked > 0 && worked <= 24)) throw invalid(hours, 'Vul de gewerkte uren in (bv. 3,5).');
         const materials = [];
         for (const [m, el] of amounts) {
           if (!el.value.trim()) continue;
           const qty = L.parseDecimal(el.value);
-          if (!(qty >= 0)) throw new Error(`${m.name}: vul een geldig aantal in.`);
+          if (!(qty >= 0)) throw invalid(el, `${m.name}: vul een geldig aantal in.`);
           if (qty) materials.push({ name: m.name, unit: m.unit, qty, priceCents: L.materialPrice(state, client.value, m) });
         }
         if (other.value.trim() || otherPrice.value.trim()) {
           const priceCents = L.parseCents(otherPrice.value);
-          if (!other.value.trim() || Number.isNaN(priceCents)) throw new Error('Ander materiaal: vul een omschrijving en een prijs in.');
+          if (!other.value.trim() || Number.isNaN(priceCents)) throw invalid(other.value.trim() ? otherPrice : other, 'Ander materiaal: vul een omschrijving en een prijs in.');
           materials.push({ name: other.value.trim(), unit: 'stuk', qty: 1, priceCents });
         }
         const added = L.loggedVisit({
@@ -1066,10 +1092,10 @@ function taskDialog(clientId, task) {
     task ? muted('Wijzigingen gelden voor toekomstige werkbonnen die je nog niet verplaatst, ingevuld of verwijderd hebt.') : null), [
     {
       label: 'Bewaren', cls: 'btn primary', run() {
-        if (!desc.value.trim()) throw new Error('Vul een omschrijving in.');
-        if (!L.isDate(start.value)) throw new Error('Kies een startdatum.');
-        if (end.value && end.value < start.value) throw new Error('De einddatum ligt voor de startdatum.');
-        if (!activeMonths().length) throw new Error('Kies minstens één maand.');
+        if (!desc.value.trim()) throw invalid(desc, 'Vul een omschrijving in.');
+        if (!L.isDate(start.value)) throw invalid(start, 'Kies een startdatum.');
+        if (end.value && end.value < start.value) throw invalid(end, 'De einddatum ligt voor de startdatum.');
+        if (!activeMonths().length) throw invalid(months, 'Kies minstens één maand.');
         const data = {
           desc: desc.value.trim(), freq: freq.value, start: start.value, end: end.value, months: activeMonths(),
           hours: readHours(hours), ...billing.read(),
@@ -1212,7 +1238,7 @@ function staffDialog(person) {
     {
       label: 'Bewaren', cls: 'btn primary', run() {
         const data = { name: name.value.trim(), phone: phone.value.trim(), color };
-        if (!data.name) throw new Error('Vul een naam in.');
+        if (!data.name) throw invalid(name, 'Vul een naam in.');
         update(() => {
           if (person) Object.assign(person, data);
           else state.staff.push({ id: L.newId('p'), ...data, active: true, removed: false });
@@ -1370,8 +1396,8 @@ function signDialog({ title, summary, name, of, current, apply }) {
     pad.node), [
     {
       label: 'Akkoord en bewaren', cls: 'btn primary', run() {
-        if (!who.value.trim()) throw new Error('Vul de naam in van wie tekent.');
-        if (!L.isDrawn(pad.strokes())) throw new Error('Zet eerst een handtekening in het vak.');
+        if (!who.value.trim()) throw invalid(who, 'Vul de naam in van wie tekent.');
+        if (!L.isDrawn(pad.strokes())) throw invalid(pad.node, 'Zet eerst een handtekening in het vak.');
         if (current() !== of) throw new Error('De gegevens zijn ondertussen gewijzigd. Sluit dit venster en kijk ze opnieuw na.');
         update(() => apply({ name: who.value.trim(), date: today, path: L.signaturePath(pad.strokes()), of }));
         toast('Handtekening bewaard.');
@@ -1541,7 +1567,11 @@ function startDraft(clientId, visitIds, quoteId, draft) {
     persist();
     go('concept');
   };
-  if (state.draft) confirmDialog('Concept vervangen?', `Er staat nog een niet-afgewerkte factuur klaar voor ${clientName(state.draft.clientId)}.`, 'Vervangen', make, true);
+  if (state.draft) dialog('Concept vervangen?', h('p', null, `Er staat nog een niet-afgewerkte factuur klaar voor ${clientName(state.draft.clientId)}.`), [
+    { label: 'Verder afwerken', cls: 'btn primary', run: () => { go('concept'); } },
+    { label: 'Vervangen', cls: 'btn danger', run: make },
+    { label: 'Annuleren' },
+  ]);
   else make();
 }
 
@@ -1642,7 +1672,7 @@ function notesCard({ item, key, save, locked = false, placeholder = 'Nieuwe noti
     notes.map((text, i) => h('div', { class: 'item note-line' },
       h('span', { class: 'grow' }, text),
       locked ? null : btn('✎', () => editNote(i), 'btn step', { 'aria-label': `Notitie bewerken: ${text}` }),
-      locked ? null : btn('×', () => confirmDialog('Notitie verwijderen?', text, 'Verwijderen', () => setNotes(notes.filter((x, n) => n !== i)), true), 'btn step', { 'aria-label': `Notitie verwijderen: ${text}` }))),
+      locked ? null : btn('×', () => confirmDialog('Notitie verwijderen?', text, 'Verwijderen', () => setNotes(notes.filter((x, n) => n !== i)), true), 'btn step del', { 'aria-label': `Notitie verwijderen: ${text}` }))),
     locked && !notes.length ? muted('Geen notities.') : null,
     locked ? null : h('div', { class: 'item' }, newNote, btn('Toevoegen', addNote)));
 }
@@ -1678,18 +1708,18 @@ function viewWorkOrder(id) {
   const crew = locked
     ? (L.staffOn(state, v).length ? card(h('h2', null, 'Uitgevoerd door'), who(v)) : null)
     : crewPicker && card(crewPicker.node, v.staff?.length > 1
-      ? muted('De gewerkte tijd hierboven komt zo op de factuur; de app telt ze niet dubbel voor twee personen.') : null);
+      ? muted('Uren tellen één keer, ook met twee.') : null);
 
   const newCheck = input('', { 'aria-label': 'Nieuw punt', placeholder: 'Nieuw punt' });
   const addCheck = () => {
     if (newCheck.value.trim()) change(() => v.checklist.push({ text: newCheck.value.trim(), done: false }));
   };
   newCheck.addEventListener('keydown', (e) => { if (e.key === 'Enter') addCheck(); });
-  const checks = card(
-    h('h2', null, 'Gedaan'),
+  const checks = locked && !v.checklist.length ? null : card(
+    h('h2', null, 'Takenlijst'),
     v.checklist.map((c, i) => h('div', { class: 'item' },
       btn(c.text, () => change(() => { c.done = !c.done; }), `chip tick grow${c.done ? ' on' : ''}`, { 'aria-pressed': String(c.done), disabled: locked }),
-      locked ? null : btn('×', () => change(() => v.checklist.splice(i, 1)), 'btn step', { 'aria-label': `${c.text} verwijderen` }))),
+      locked ? null : btn('×', () => change(() => v.checklist.splice(i, 1)), 'btn step del', { 'aria-label': `${c.text} verwijderen` }))),
     locked ? null : h('div', { class: 'item' }, newCheck, btn('Toevoegen', addCheck)));
 
   const addMaterial = (m) => change(() => {
@@ -1710,16 +1740,16 @@ function viewWorkOrder(id) {
         label: 'Toevoegen', cls: 'btn primary', run() {
           const n = L.parseDecimal(qty.value);
           const cents = L.parseCents(price.value);
-          if (!name.value.trim()) throw new Error('Vul een omschrijving in.');
-          if (!(n > 0)) throw new Error('Vul een aantal in.');
-          if (Number.isNaN(cents)) throw new Error('Vul een geldige prijs in.');
+          if (!name.value.trim()) throw invalid(name, 'Vul een omschrijving in.');
+          if (!(n > 0)) throw invalid(qty, 'Vul een aantal in.');
+          if (Number.isNaN(cents)) throw invalid(price, 'Vul een geldige prijs in.');
           addMaterial({ name: name.value.trim(), unit: unit.value.trim(), qty: n, priceCents: cents });
         },
       },
       { label: 'Annuleren' },
     ]);
   };
-  const materials = card(
+  const materials = locked && !v.materials.length ? null : card(
     h('h2', null, 'Materiaal'),
     v.materials.map((m, i) => {
       const qty = decimalInput(L.decStr(m.qty), { class: 'qty', 'aria-label': `Aantal ${m.name}`, disabled: locked });
@@ -1734,7 +1764,6 @@ function viewWorkOrder(id) {
         qty,
         locked ? null : btn('+', () => change(() => { m.qty += 1; }), 'btn step', { 'aria-label': `${m.name} meer` })));
     }),
-    locked && !v.materials.length ? muted('Geen materiaal.') : null,
     locked ? null : [
       catalogue.length
         ? h('div', { class: 'item' }, picker, btn('Toevoegen', () => {
@@ -1745,7 +1774,7 @@ function viewWorkOrder(id) {
       btn('+ Vrije lijn', freeLine),
     ]);
 
-  const photoBlock = (kind, label) => h('div', { class: 'photos' },
+  const photoBlock = (kind, label) => locked && !v.photos[kind].length ? null : h('div', { class: 'photos' },
     h('h3', null, label),
     v.photos[kind].map((pid, i) => h('figure', null,
       storedImage(pid, `${label} ${i + 1}`),
@@ -1768,7 +1797,7 @@ function viewWorkOrder(id) {
       render();
     }));
 
-  const noteList = notesCard({ item: v, key: 'remarks', save: touch, locked });
+  const noteList = locked && !v.remarks?.trim() ? null : notesCard({ item: v, key: 'remarks', save: touch, locked });
 
   const sum = L.totals(L.visitParts(state, v), state.settings.vatMode);
   const invoices = L.visitInvoices(state, v);
@@ -1804,8 +1833,8 @@ function viewWorkOrder(id) {
       else if (!date) render();
     }, null, null, { disabled: locked }),
     dateField('Datum uitgevoerd', locked ? v.date : '', setDone,
-      !locked ? btn('Vandaag', () => setDone(today), 'btn primary')
-        : invoices.length ? null : btn('×', () => setDone(''), 'btn step', { 'aria-label': 'Datum uitgevoerd wissen' }),
+      !locked ? btn('Vandaag uitgevoerd', () => setDone(today))
+        : invoices.length ? null : btn('×', () => setDone(''), 'btn step del', { 'aria-label': 'Datum uitgevoerd wissen' }),
       locked && invoices.length ? 'Ligt vast: dit werk staat op een factuur.' : null,
       { max: today, disabled: invoices.length > 0 }));
   // A released proef invoice can still be looked up.
@@ -1832,14 +1861,14 @@ function viewWorkOrder(id) {
         h('a', { class: 'btn', href: `#klant/${client.id}` }, 'Klantfiche')) : null,
       dates, time, crew, checks, materials,
       ], [
-      card(h('h2', null, "Foto's"), photoBlock('before', 'Voor'), photoBlock('after', 'Na')),
+      locked && !v.photos.before.length && !v.photos.after.length ? null : card(h('h2', null, "Foto's"), photoBlock('before', 'Voor'), photoBlock('after', 'Na')),
       noteList,
       summary,
       rest,
       locked ? signatureCard(signature)
         : v.signature ? h('div', { class: 'note warn' }, `${v.signature.name} tekende deze werkbon op ${L.fmtDate(v.signature.date)}. Wijzig je iets aan het werk, dan telt die handtekening niet meer.`) : null,
       locked && !open.length ? h('div', { class: 'note' }, 'Afgesloten: alles staat op een factuur.') : null,
-      !locked ? actionBlock(null, [
+      !locked ? actionBlock(btn('Vandaag uitgevoerd', () => setDone(today), 'btn primary big-action'), [
         btn('Werkbon aanpassen', () => jobDialog({ visit: v })),
         unlink,
         btn('Werkbon verwijderen', () => removeVisit(v, () => go(bonFrom)), 'btn danger'),
@@ -2184,7 +2213,7 @@ function lineEditor(list, vatMode, onInput, total = (valid) => L.totals(valid, v
         field('Aantal', decimalInput(l.qty, bind(i, 'qty'))),
         field('Eenheid', input(l.unit, bind(i, 'unit'))),
         field('Prijs excl. (€)', decimalInput(l.price, bind(i, 'price')))),
-      h('div', { class: 'between' }, amounts[i], btn(removeLabel && l.visitId ? removeLabel : 'Lijn verwijderen', () => update(() => list().splice(i, 1)), 'btn link')));
+      h('div', { class: 'between' }, amounts[i], btn(removeLabel && l.visitId ? removeLabel : 'Lijn verwijderen', () => update(() => list().splice(i, 1)), removeLabel && l.visitId ? 'btn link' : 'btn danger')));
   });
   recalc();
   return { cards, sums };
@@ -2211,7 +2240,7 @@ function lineButtons(list, clientId) {
         label: 'Toevoegen', cls: 'btn primary', run() {
           const m = catalogue.find((x) => x.id === picker.value);
           const n = L.parseDecimal(qty.value);
-          if (!(n > 0)) throw new Error('Vul een aantal in.');
+          if (!(n > 0)) throw invalid(qty, 'Vul een aantal in.');
           add({ desc: m.name, qty: L.decStr(n), unit: m.unit, price: L.centsStr(L.materialPrice(state, clientId, m)) });
         },
       },
@@ -2232,7 +2261,7 @@ function compareCard(draft, found) {
       h('strong', null, r.name),
       h('span', null, `Offerte: ${r.offered === null ? 'niet apart vermeld' : qty(r.offered, r.unit)}`),
       h('span', null, `Werkbonnen: ${qty(r.worked, r.unit)}`),
-      h('span', null, `Op deze factuur: ${r.offered === null && !r.charged ? 'niet apart' : qty(r.charged, r.unit)}`),
+      h('span', null, `Op deze factuur: ${r.offered === null && !r.charged ? 'zit in de offerteprijs' : qty(r.charged, r.unit)}`),
       L.canTakeWorked(r) ? btn(r.offered === null ? `${qty(r.worked, r.unit)} extra aanrekenen` : `${qty(r.worked, r.unit)} aanrekenen`,
         () => update(() => L.takeWorked(state, draft, r)), 'btn', { 'aria-label': `${qty(r.worked, r.unit)} ${r.name} aanrekenen` }) : null)),
     found.team ? muted('Werkten er meer mensen samen, dan staat die tijd maar één keer op de werkbon.') : null,
@@ -2266,7 +2295,7 @@ function companyDialog(next) {
   const missing = L.missingCompanyFields(state.settings.company).map((key) => [key, input('')]);
   dialog('Eerst je eigen gegevens', h('div', { class: 'stack' },
     h('p', null, 'Die staan op elke factuur. Je vult ze maar één keer in.'),
-    missing.map(([key, el]) => field(labels.get(key), el))), [
+    missing.map(([key, el]) => { const box = field(labels.get(key), el); watchCompanyField(key, el, box); return box; })), [
     {
       label: 'Bewaren en verder', cls: 'btn primary', run() {
         for (const [key, el] of missing) if (!el.value.trim()) throw invalid(el, `Vul ${labels.get(key)} in.`);
@@ -2329,7 +2358,11 @@ function viewDraft() {
       number = L.invoiceNumber(year, L.nextSeq(state, year));
     }
     if (L.missingCompanyFields(state.settings.company).length) { companyDialog(finalise); return; }
-    confirmDialog('Factuur definitief maken?', `${number ? `De factuur krijgt nummer ${number}. ` : ''}Daarna kan je ze niet meer wijzigen of verwijderen.`, 'Definitief maken', async () => {
+    confirmDialog('Factuur definitief maken?', [
+      number ? `De factuur krijgt nummer ${number}.` : '',
+      'Daarna kan je ze niet meer wijzigen of verwijderen.',
+      ...(state.settings.company.example ? [] : ['iban', 'vat'].map((key) => L.companyHint(key, state.settings.company[key]))),
+    ].filter(Boolean).join(' '), 'Definitief maken', async () => {
       if (state.draft !== draft) throw new Error('Het concept is ondertussen gewijzigd.');
       const invoice = L.finaliseInvoice(state, draft);
       state.draft = null;
@@ -2355,7 +2388,6 @@ function viewDraft() {
       other.map((q) => h('div', { class: 'note warn' },
         h('span', null, `Deze klant heeft een goedgekeurde offerte (${q.number}${q.title ? `, ${q.title}` : ''}). Zit dit werk daarin, factureer dan de offerte en niet de werkbonnen, anders betaalt de klant dubbel.`),
         btn('Offerte bekijken', () => go(`offerte/${q.id}`)))),
-      fromVisits ? muted('Niet alles nu aanrekenen? Verlaag het aantal of tik op "Later factureren": de rest blijft bij nog te factureren. Iets gratis geven? Laat de lijn staan en zet de prijs op 0.') : null,
       columns([
       // First, so a difference with the offerte is seen before anything else.
       compareBox,
@@ -2544,7 +2576,7 @@ function quoteDialog(clientId) {
     clientField(client), field('Waarvoor?', title)), [
     {
       label: 'Verder', cls: 'btn primary', run() {
-        if (!clientById(client.value)) throw new Error('Kies een klant.');
+        if (!clientById(client.value)) throw invalid(client, 'Kies een klant.');
         const quote = L.newQuote(state, { clientId: client.value, title: title.value.trim(), today });
         state.quotes.push(quote);
         persist();
@@ -2836,7 +2868,7 @@ function viewMaterials() {
   const row = (m) => h('div', { class: 'item' },
     btn(m.priceCents == null ? `${m.name} · per ${m.unit}` : `${m.name} · ${L.euro(m.priceCents)} per ${m.unit}`,
       () => materialDialog(m), 'chip grow', { 'aria-label': `${m.name} bewerken` }),
-    btn('×', () => confirmDialog('Materiaal verwijderen?', m.name, 'Verwijderen', () => update(() => { s.materials = s.materials.filter((x) => x.id !== m.id); }), true), 'btn step', { 'aria-label': `${m.name} verwijderen` }));
+    btn('×', () => confirmDialog('Materiaal verwijderen?', m.name, 'Verwijderen', () => update(() => { s.materials = s.materials.filter((x) => x.id !== m.id); }), true), 'btn step del', { 'aria-label': `${m.name} verwijderen` }));
   const priced = sorted.filter((m) => m.priceCents != null);
   const unpriced = sorted.filter((m) => m.priceCents == null);
   return {
@@ -2863,8 +2895,8 @@ function materialDialog(material) {
     {
       label: 'Bewaren', cls: 'btn primary', run() {
         const priceCents = price.value.trim() ? L.parseCents(price.value) : null;
-        if (!name.value.trim()) throw new Error('Vul een naam in.');
-        if (Number.isNaN(priceCents)) throw new Error('Vul een geldige prijs in of laat leeg.');
+        if (!name.value.trim()) throw invalid(name, 'Vul een naam in.');
+        if (Number.isNaN(priceCents)) throw invalid(price, 'Vul een geldige prijs in of laat leeg.');
         const data = { name: name.value.trim(), unit: unit.value.trim(), priceCents };
         update(() => {
           // Looked up again: synchronisation may have replaced the list meanwhile.
@@ -2918,19 +2950,47 @@ function viewSetup() {
     el.addEventListener('input', () => {
       setupDraft[key] = el.value;
       el.closest('.field').querySelector('.error')?.remove();
+      el.removeAttribute('aria-invalid');
+      el.removeAttribute('aria-describedby');
     });
     return [key, el];
   }));
-  const fieldsFor = (keys) => COMPANY_FIELDS.filter(([key]) => keys.includes(key)).map(([key, label]) => field(label, inputs[key]));
+  const fieldsFor = (keys) => COMPANY_FIELDS.filter(([key]) => keys.includes(key)).map(([key, label]) => {
+    const box = field(label, inputs[key]);
+    watchCompanyField(key, inputs[key], box);
+    return box;
+  });
+  // 2. Asked here, so nobody invoices at a rate they never saw.
+  const rate = decimalInput(setupDraft.rate ?? L.centsStr(state.settings.rateCents));
+  const rateBox = field('Uurtarief excl. btw (€)', rate);
+  rate.addEventListener('input', () => {
+    setupDraft.rate = rate.value;
+    rateBox.querySelector('.error')?.remove();
+    rate.removeAttribute('aria-invalid');
+    rate.removeAttribute('aria-describedby');
+  });
   const submit = (e) => {
     e.preventDefault();
     const missing = COMPANY_FIELDS.filter(([key]) => required.includes(key) && !inputs[key].value.trim());
     for (const [key, label] of COMPANY_FIELDS) {
       const box = inputs[key].closest('.field');
       box.querySelector('.error')?.remove();
-      if (missing.some(([k]) => k === key)) box.append(h('p', { class: 'error', role: 'alert' }, `Vul je ${key === 'iban' ? label : label.toLowerCase()} in.`));
+      if (missing.some(([k]) => k === key)) {
+        box.append(h('p', { class: 'error', role: 'alert', id: `error-${key}` }, `Vul je ${key === 'iban' ? label : label.toLowerCase()} in.`));
+        inputs[key].setAttribute('aria-invalid', 'true');
+        inputs[key].setAttribute('aria-describedby', `error-${key}`);
+      }
+    }
+    const cents = L.parseCents(rate.value);
+    rateBox.querySelector('.error')?.remove();
+    if (!(cents >= 0)) {
+      rateBox.append(h('p', { class: 'error', role: 'alert', id: 'error-rate' }, 'Vul een geldig uurtarief in.'));
+      rate.setAttribute('aria-invalid', 'true');
+      rate.setAttribute('aria-describedby', 'error-rate');
     }
     if (missing.length) { inputs[missing[0][0]].focus(); return; }
+    if (!(cents >= 0)) { rate.focus(); return; }
+    state.settings.rateCents = cents;
     for (const [key, el] of Object.entries(inputs)) state.settings.company[key] = el.value.trim();
     Object.assign(state.settings.company, { example: false });
     state.settings.welcomed = true;
@@ -2945,6 +3005,7 @@ function viewSetup() {
       h('p', null, 'Vul eerst je bedrijfsgegevens in. Ze komen op je offertes en facturen.'),
       h('form', { class: 'stack', novalidate: true, onsubmit: submit },
         fieldsFor(required),
+        rateBox,
         h('details', { class: 'more-fields' }, h('summary', null, 'BIC, telefoon en e-mail (optioneel)'),
           h('div', { class: 'stack' }, fieldsFor(optional))),
         h('button', { type: 'submit', class: 'btn primary' }, 'Beginnen')),
@@ -2981,7 +3042,11 @@ function viewCompany() {
       columns(
         card(h('h2', null, 'Gegevens'),
           s.company.example ? h('div', { class: 'note' }, 'Dit zijn voorbeeldgegevens.') : null,
-          COMPANY_FIELDS.map(([key, label]) => field(label, company[key]))),
+          COMPANY_FIELDS.map(([key, label]) => {
+            const box = field(label, company[key]);
+            if (!s.company.example) watchCompanyField(key, company[key], box);
+            return box;
+          })),
         card(h('h2', null, 'Logo'),
           s.logoId ? h('div', { class: 'logo-preview' }, storedImage(s.logoId, 'Huidig logo')) : muted('Nog geen logo.'),
           fileButton(s.logoId ? 'Ander logo kiezen' : 'Logo kiezen', { accept: 'image/png,image/jpeg,image/svg+xml' }, setLogo),

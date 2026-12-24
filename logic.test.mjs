@@ -842,3 +842,10 @@ test('fewer hours lower the offerte line; a fixed price offers no hours to chang
   assert.equal(row.offered, null);
   assert.equal(L.canTakeWorked(row), false);
 });
+
+test('a wrong IBAN or Belgian VAT number gets a hint, a right or foreign one does not', () => {
+  for (const ok of ['', 'BE68 5390 0754 7034', 'be68539007547034', 'NL91 ABNA 0417 1643 00']) assert.equal(L.companyHint('iban', ok), '', ok);
+  for (const wrong of ['abc', 'BE68 5390 0754 7035', 'BE68 5390 0754 703']) assert.ok(L.companyHint('iban', wrong), wrong);
+  for (const ok of ['', 'BE 0403.170.701', '0403170701', 'NL000099998B57']) assert.equal(L.companyHint('vat', ok), '', ok);
+  for (const wrong of ['123', 'BE 0403.170.702']) assert.ok(L.companyHint('vat', wrong), wrong);
+});

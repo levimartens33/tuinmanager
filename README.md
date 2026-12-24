@@ -16,7 +16,7 @@ Planning, Klanten, Opvolging en **Meer** (Personeel, Materiaal, Instellingen, je
 
 ## Bedrijfsgegevens
 
-- Een nieuwe gebruiker vult eerst naam, adres, btw-nummer en IBAN in. Wie al klanten, offertes of facturen heeft, wordt nooit tegengehouden.
+- Een nieuwe gebruiker vult eerst naam, adres, btw-nummer, IBAN en uurtarief in. Een IBAN of Belgisch btw-nummer dat niet kan kloppen krijgt een melding, zonder iets te weigeren. Wie al klanten, offertes of facturen heeft, wordt nooit tegengehouden.
 - Aanpassen en een logo kiezen doe je via je bedrijfsnaam: onderaan links, op de gsm onder Meer.
 
 ## Personeel

@@ -15,7 +15,7 @@
   --warn: #9a3412;
   --amber: #fff4e0;
   --amber-line: #e6c58c;
-  --title-font: "Space Grotesk", system-ui, -apple-system, sans-serif;
+  --title-font: system-ui, -apple-system, sans-serif;
   color-scheme: light;
 }
 * { box-sizing: border-box; }
@@ -55,6 +55,8 @@ nav a[aria-current] { font-weight: 700; color: var(--green); box-shadow: inset 0
 .preview { background: var(--soft); border-radius: var(--radius); padding: 12px; font-size: 14px; }
 .error { color: var(--warn); font-weight: 600; font-size: 14px; }
 .error:empty { display: none; }
+.hint { color: #8a4208; font-size: 15px; font-weight: 600; }
+.hint:empty { display: none; }
 
 .toast { position: absolute; left: 12px; right: 12px; top: calc(8px + env(safe-area-inset-top)); z-index: 5; background: var(--text); color: #fff; border-radius: var(--radius); padding: 12px 14px; font-size: 14px; pointer-events: none; }
 
@@ -70,6 +72,7 @@ button:disabled { opacity: .55; cursor: default; }
 .btn.link { min-height: 44px; font-weight: 600; text-decoration: underline; }
 .btn.small { min-height: 44px; min-width: 0; padding: 0; background: var(--soft); }
 .btn.step { width: 48px; flex: none; padding: 0; font-size: 22px; background: var(--soft); color: var(--text); }
+.btn.step.del { color: var(--warn); }
 .btn.big-action { min-height: 54px; font-weight: 700; }
 .btn.timer { min-height: 54px; padding: 8px 18px; background: var(--tint); font-variant-numeric: tabular-nums; }
 .btn.timer.primary { color: var(--green); }
@@ -113,6 +116,8 @@ dialog .item input.qty { width: 80px; flex: none; text-align: center; }
 .chip.on { background: var(--tint); padding-inline: 8px; }
 .chip.tick { display: flex; align-items: center; gap: 12px; }
 .chip.tick::before { content: ""; flex: none; width: 24px; height: 24px; border: 2px solid var(--line-2); border-radius: var(--radius); display: flex; align-items: center; justify-content: center; }
+/* .grow stacks its content; a tick stays beside its text. */
+.chip.tick.grow { flex-direction: row; }
 .chip.tick.on { background: none; padding-inline: 0; }
 .chip.tick.on::before { content: "✓" / ""; background: var(--green); border-color: var(--green); color: #fff; font-weight: 700; }
 .chip:disabled { opacity: 1; cursor: default; }
@@ -214,7 +219,7 @@ dialog .status-chip[aria-pressed="true"], .card .status-chip[aria-pressed="true"
 .mhead { text-align: center; font-size: 12px; font-weight: 700; color: var(--muted); }
 .mcell { min-height: 56px; min-width: 0; padding: 6px 0; display: flex; flex-direction: column; align-items: center; gap: 4px; background: none; border: 0; border-top: 1px solid var(--line); }
 .mcell.today, .mday.today { background: var(--tint); font-weight: 700; }
-.mcell.outside, .mday.outside { color: var(--muted); opacity: .6; }
+.mcell.outside, .mday.outside { color: var(--muted); background: var(--soft); }
 .count { min-width: 22px; padding: 0 6px; border-radius: 99px; background: var(--green); color: #fff; font-size: 12px; font-weight: 700; line-height: 20px; }
 .count.done { background: var(--tint); color: #1e4a2b; }
 .count.late { background: var(--warn); }
@@ -308,8 +313,8 @@ a.note::after { position: static; transform: none; }
 .more-fields summary::before { content: "›" / ""; font-size: 24px; line-height: 1; }
 .more-fields[open] summary::before { transform: rotate(90deg); }
 
-.date-row { display: flex; gap: 8px; max-width: 420px; }
-.date-row input { flex: 1; min-width: 0; }
+.date-row { display: flex; flex-wrap: wrap; gap: 8px; max-width: 420px; }
+.date-row input { flex: 1 1 150px; min-width: 0; }
 .date-row input:disabled { background: var(--soft); }
 .date-row .btn { flex: none; }
 .date-row .btn.primary { padding: 8px 16px; }
@@ -481,6 +486,12 @@ a.note::after { position: static; transform: none; }
   main.view-offerte > .demo ~ .a4, main.view-factuur > .demo ~ .a4, main.view-bonblad > .demo ~ .a4 { grid-row: 3 / span 4; }
   main.view-offerte > .a4 , main.view-factuur > .a4, main.view-bonblad > .a4 { grid-column: 1; grid-row: 2 / span 4; }
   main.view-offerte > .no-print , main.view-factuur > .no-print, main.view-bonblad > .no-print { grid-column: 2; }
+}
+
+/* On a narrow screen the two halves of a document go under each other, so no word breaks. Print is unchanged. */
+@media screen and (max-width: 599px) {
+  .inv-head, .inv-meta { flex-direction: column; }
+  .inv-head > :empty { display: none; }
 }
 
 @media print {
