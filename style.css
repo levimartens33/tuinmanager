@@ -135,6 +135,9 @@ input:disabled, textarea:disabled { background: var(--soft); }
 .photos img { width: 100%; border-radius: var(--radius); }
 .logo-preview img { max-width: 100%; max-height: 120px; }
 .brand { display: none; }
+.setup nav { display: none; }
+.setup-page { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: 480px; }
+.setup-other { display: flex; flex-direction: column; align-items: flex-start; border-top: 1px solid var(--line); padding-top: 12px; }
 /* Layout wrappers that only do something on desktop width. */
 .cols, .col, .cards { display: contents; }
 .col > *, .cards > * { flex: none; }
@@ -333,14 +336,20 @@ a.note::after { position: static; transform: none; }
   #app { max-width: none; display: grid; grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "nav top" "nav main"; }
 
   nav { grid-area: nav; display: flex; flex-direction: column; padding: 16px 0; min-height: 0; overflow-y: auto; background: var(--green); border: 0; }
-  .brand { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 4px 22px 20px; color: #fff; font-family: var(--title-font); font-size: 18px; overflow-wrap: anywhere; }
-  .brand img { max-width: 100%; max-height: 64px; background: #fff; border-radius: var(--radius); padding: 4px; }
-  .brand #app-logo { width: 100%; max-height: none; background: none; border-radius: 0; padding: 0; }
+  .brand { display: block; padding: 4px 22px 20px; }
+  .brand img { display: block; width: 100%; }
+  .setup nav { display: flex; }
+  body.setup nav a { display: none; }
   nav a.wide-only { display: flex; }
   nav a.phone-only, nav a svg { display: none; }
   nav a { min-height: 46px; flex-direction: row; justify-content: flex-start; padding: 0 22px; font-size: 15px; color: #c9dccd; }
   nav a:hover { background: #ffffff14; }
   nav a[aria-current] { color: #fff; background: #ffffff26; box-shadow: none; }
+  /* The whole ring stays inside the sidebar, also for keyboard users. */
+  nav a:focus-visible { outline-offset: -3px; }
+  nav a.company { margin-top: auto; justify-content: space-between; gap: 8px; padding-top: 10px; padding-bottom: 10px; border-top: 1px solid #ffffff33; color: #fff; font-weight: 700; overflow-wrap: anywhere; }
+  nav a.company span { min-width: 0; }
+  nav a.company::after { content: "›" / ""; font-size: 22px; line-height: 1; }
 
   .top { grid-area: top; background: #fff; color: var(--text); padding: 22px 28px 0; }
   h1 { font-size: 28px; }

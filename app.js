@@ -31,7 +31,8 @@ let demo = false;
 let bonFrom = 'werkbonnen';
 let lastRoute = '';
 let draggedVisit = null;
-let brandLogoId;
+// What is typed on the first screen, kept while that screen is rebuilt.
+const setupDraft = {};
 
 // Same breakpoint as the desktop styles in style.css.
 const wide = matchMedia('(min-width: 900px)');
@@ -213,7 +214,7 @@ function showRemote() {
   renderPending = renderPending && !!state.sync;
   const note = document.getElementById('sync-status');
   if (note) note.textContent = syncText();
-  if (!renderPending || document.querySelector('dialog') || typing() || /view-(instellingen|concept)/.test($main.className)) return;
+  if (!renderPending || document.querySelector('dialog') || typing() || /view-(instellingen|bedrijf|setup|concept)/.test($main.className)) return;
   renderPending = false;
   render();
 }
@@ -231,7 +232,6 @@ function syncNow(force = false) {
       renderPending = ensureMaterials() || renderPending;
       await persist();
       await S.fetchPhotos(state);
-      brandLogoId = undefined;
       renderBrand();
       return true;
     } catch (err) {
@@ -486,14 +486,16 @@ function render() {
   const route = `${view}/${id || ''}`;
   const views = {
     planning: viewPlanning, klanten: viewClients, klant: viewClient, werkbonnen: viewWorkOrders, bon: viewWorkOrder, bonblad: viewWorkOrderPaper,
-    personeel: viewStaff, materiaal: viewMaterials, offertes: viewQuotes, offerte: viewQuote, offertebewerk: viewQuoteEdit, facturen: viewInvoices, concept: viewDraft, factuur: viewInvoice, instellingen: viewSettings, meer: viewMore,
+    personeel: viewStaff, materiaal: viewMaterials, offertes: viewQuotes, offerte: viewQuote, offertebewerk: viewQuoteEdit, facturen: viewInvoices, concept: viewDraft, factuur: viewInvoice, instellingen: viewSettings, bedrijf: viewCompany, meer: viewMore,
   };
   const scroll = route === lastRoute ? $main.scrollTop : 0;
   if (view === 'bon' && !/^bon(blad)?\//.test(lastRoute)) bonFrom = lastRoute.startsWith('planning/') ? 'planning' : 'werkbonnen';
-  const page = (views[view] || viewPlanning)(id);
+  const setup = needsSetup();
+  document.body.classList.toggle('setup', setup);
+  const page = setup ? viewSetup() : (views[view] || viewPlanning)(id);
   $title.textContent = page.title;
   $kicker.textContent = page.kicker || '';
-  $main.className = `view-${views[view] ? view : 'planning'}`;
+  $main.className = `view-${setup ? 'setup' : views[view] ? view : 'planning'}`;
   const banner = demo ? h('div', { class: 'demo no-print' },
     h('span', null, h('strong', null, 'Voorbeeld'), ': verzonnen gegevens, niets wordt bewaard.'),
     btn('Stoppen', stopDemo, 'btn')) : null;
@@ -504,33 +506,18 @@ function render() {
   const follow = 'opvolging';
   const tab = { klant: 'klanten', bon: bonFrom === 'planning' ? 'planning' : follow, bonblad: bonFrom === 'planning' ? 'planning' : follow, concept: follow, factuur: follow, offerte: follow, offertebewerk: follow, offertes: follow, werkbonnen: follow, facturen: follow }[view] || (views[view] ? view : 'planning');
   for (const a of document.querySelectorAll('[data-tab]')) {
-    // On a phone these three live behind "Meer".
-    if (a.dataset.tab === tab || (a.dataset.tab === 'meer' && ['personeel', 'materiaal', 'instellingen'].includes(tab))) a.setAttribute('aria-current', 'page');
+    // On a phone these four live behind "Meer".
+    if (a.dataset.tab === tab || (a.dataset.tab === 'meer' && ['personeel', 'materiaal', 'instellingen', 'bedrijf'].includes(tab))) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
   document.title = ['factuur', 'offerte', 'bonblad'].includes(view) && page.docTitle ? page.docTitle : 'Tuinmanager';
 }
 
-/** Company name and logo above the desktop sidebar. */
+const companyName = () => state.settings.company.name || 'Mijn bedrijf';
+
+/** The company name at the bottom of the desktop sidebar. */
 function renderBrand() {
-  const { name } = state.settings.company;
-  const { logoId } = state.settings;
-  const brandName = document.getElementById('brand-name');
-  brandName.textContent = name || '';
-  brandName.hidden = !name;
-  document.getElementById('app-logo').hidden = Boolean(name || logoId);
-  if (logoId === brandLogoId) return;
-  brandLogoId = logoId;
-  const img = document.getElementById('brand-logo');
-  img.hidden = true;
-  img.removeAttribute('src');
-  if (logoId) {
-    db.getPhoto(logoId).then((data) => {
-      if (!data || brandLogoId !== logoId) return;
-      img.src = data;
-      img.hidden = false;
-    });
-  }
+  document.getElementById('company-name').textContent = companyName();
 }
 
 const backLink = (route, label) => h('a', { class: 'back', href: `#${route}` }, `← ${label}`);
@@ -564,25 +551,6 @@ function backupNudge() {
   return h('div', { class: 'backup' },
     h('span', null, last ? `Laatste back-up: ${L.fmtDate(last)}.` : 'Nog geen back-up: alles staat enkel op dit toestel.'),
     btn('Back-up maken', makeBackup, 'btn link'));
-}
-
-function welcomeCard() {
-  const choice = (control, hint) => [control, muted(hint)];
-  return card(
-    h('h2', null, 'Welkom bij Tuinmanager'),
-    h('p', null, syncAvailable
-      ? 'Plan je onderhoud, vul werkbonnen in en maak facturen. Verbonden met de server delen gsm en computer dezelfde gegevens.'
-      : 'Plan je onderhoud, vul werkbonnen in en maak facturen. Alles blijft op dit toestel.'),
-    muted('Proefmodus staat aan: facturen krijgen het stempel PROEF tot je dat uitzet bij Instellingen.'),
-    syncAvailable ? choice(btn('Verbinden met de server', connectDialog, 'btn primary'),
-      'Aanmelden om gegevens te delen tussen je toestellen.') : null,
-    choice(fileButton('Back-up terugzetten', { accept: '.json,application/json' }, restoreBackup),
-      'Gegevens overnemen uit een andere of oude app.'),
-    choice(btn('Bedrijfsgegevens invullen', () => { state.settings.welcomed = true; persist(); go('instellingen'); },
-      syncAvailable ? 'btn' : 'btn primary'), 'Nieuw beginnen met je eigen zaak.'),
-    choice(btn('Voorbeeld bekijken', startDemo), 'Rondkijken met verzonnen gegevens. Niets wordt bewaard.'),
-    choice(btn('Leeg beginnen', () => update(() => { state.settings.welcomed = true; })),
-      syncAvailable ? 'Zonder server: alles blijft op dit toestel.' : 'Zelf klanten toevoegen.'));
 }
 
 function rainPanel() {
@@ -659,7 +627,6 @@ function periodPicker() {
 }
 
 function viewPlanning() {
-  if (!state.clients.length && !state.settings.welcomed) return { title: 'Planning', nodes: [welcomeCard()] };
   const month = planMode === 'month';
   const shift = (n) => () => {
     planDate = month ? L.addMonths(planDate, n) : L.addDays(planDate, planMode === 'week' ? n * 7 : n);
@@ -2908,7 +2875,7 @@ function viewQuote(id) {
   let problem = '';
   try {
     doc = L.quoteText(state, quote);
-    if (!state.settings.company.name.trim()) throw new Error('Vul eerst je bedrijfsgegevens in bij Instellingen.');
+    if (!state.settings.company.name.trim()) throw new Error('Vul eerst je bedrijfsnaam in: klik op de bedrijfsnaam onderaan links (op de gsm onder Meer).');
   } catch (err) {
     problem = err.message;
   }
@@ -3126,16 +3093,63 @@ async function dropLogo(nextId) {
   render();
 }
 
-function viewSettings() {
+/**
+ * A new user fills in the company first. Never true once there is work on this device,
+ * so nobody gets locked out of their own data.
+ */
+function needsSetup() {
+  return !demo && !state.clients.length && !state.invoices.length && !state.quotes.length
+    && L.missingCompanyFields(state.settings.company).length > 0;
+}
+
+function viewSetup() {
+  const required = L.missingCompanyFields({});
+  const inputs = Object.fromEntries(COMPANY_FIELDS.map(([key, , attrs]) => {
+    const el = input(setupDraft[key] ?? state.settings.company[key], attrs);
+    el.addEventListener('input', () => {
+      setupDraft[key] = el.value;
+      el.closest('.field').querySelector('.error')?.remove();
+    });
+    return [key, el];
+  }));
+  const fieldsFor = (keys) => COMPANY_FIELDS.filter(([key]) => keys.includes(key)).map(([key, label]) => field(label, inputs[key]));
+  const submit = (e) => {
+    e.preventDefault();
+    const missing = COMPANY_FIELDS.filter(([key]) => required.includes(key) && !inputs[key].value.trim());
+    for (const [key, label] of COMPANY_FIELDS) {
+      const box = inputs[key].closest('.field');
+      box.querySelector('.error')?.remove();
+      if (missing.some(([k]) => k === key)) box.append(h('p', { class: 'error', role: 'alert' }, `Vul je ${key === 'iban' ? label : label.toLowerCase()} in.`));
+    }
+    if (missing.length) { inputs[missing[0][0]].focus(); return; }
+    for (const [key, el] of Object.entries(inputs)) state.settings.company[key] = el.value.trim();
+    Object.assign(state.settings.company, { example: false });
+    state.settings.welcomed = true;
+    persist();
+    go('planning');
+    render();
+  };
+  const optional = COMPANY_FIELDS.map(([key]) => key).filter((key) => !required.includes(key));
+  return {
+    title: 'Welkom bij Tuinmanager',
+    nodes: [h('div', { class: 'setup-page' },
+      h('p', null, 'Vul eerst je bedrijfsgegevens in. Ze komen op je offertes en facturen.'),
+      h('form', { class: 'stack', novalidate: true, onsubmit: submit },
+        fieldsFor(required),
+        h('details', { class: 'more-fields' }, h('summary', null, 'BIC, telefoon en e-mail (optioneel)'),
+          h('div', { class: 'stack' }, fieldsFor(optional))),
+        h('button', { type: 'submit', class: 'btn primary' }, 'Beginnen')),
+      h('div', { class: 'setup-other' },
+        h('h2', null, 'Gebruik je Tuinmanager al?'),
+        syncAvailable ? btn('Verbinden met de server', connectDialog) : null,
+        fileButton('Back-up terugzetten', { accept: '.json,application/json' }, restoreBackup, 'btn file'),
+        btn('Voorbeeld bekijken', startDemo)))],
+  };
+}
+
+function viewCompany() {
   const s = state.settings;
   const company = Object.fromEntries(COMPANY_FIELDS.map(([key, , attrs]) => [key, input(s.company[key], attrs)]));
-  const year = Number(today.slice(0, 4));
-  const rate = decimalInput(L.centsStr(s.rateCents));
-  const days = input(String(s.paymentDays), { inputmode: 'numeric' });
-  const vat = select(L.VAT_MODES, s.vatMode);
-  const footer = textarea(s.footer);
-  const next = input(String(L.nextSeq(state, year)), { inputmode: 'numeric' });
-
   // Everything saves as it is typed. No re-render: that would take the focus away from the next field.
   const before = { ...s.company };
   // Only the field being typed in is written, so nothing else on this form can overwrite newer data.
@@ -3153,6 +3167,31 @@ function viewSettings() {
     el.addEventListener('input', () => saveCompany(key));
     el.addEventListener('change', saved);
   }
+  return {
+    title: 'Bedrijfsgegevens',
+    nodes: [
+      columns(
+        card(h('h2', null, 'Gegevens'),
+          s.company.example ? h('div', { class: 'note' }, 'Dit zijn voorbeeldgegevens.') : null,
+          COMPANY_FIELDS.map(([key, label]) => field(label, company[key]))),
+        card(h('h2', null, 'Logo'),
+          s.logoId ? h('div', { class: 'logo-preview' }, storedImage(s.logoId, 'Huidig logo')) : muted('Nog geen logo.'),
+          fileButton(s.logoId ? 'Ander logo kiezen' : 'Logo kiezen', { accept: 'image/png,image/jpeg,image/svg+xml' }, setLogo),
+          s.logoId ? btn('Logo verwijderen', () => dropLogo(null), 'btn danger') : null)),
+    ],
+  };
+}
+
+function viewSettings() {
+  const s = state.settings;
+  const year = Number(today.slice(0, 4));
+  const rate = decimalInput(L.centsStr(s.rateCents));
+  const days = input(String(s.paymentDays), { inputmode: 'numeric' });
+  const vat = select(L.VAT_MODES, s.vatMode);
+  const footer = textarea(s.footer);
+  const next = input(String(L.nextSeq(state, year)), { inputmode: 'numeric' });
+
+  // Everything saves as it is typed. No re-render: that would take the focus away from the next field.
   const keep = (control, apply) => control.addEventListener(control === next ? 'change' : 'input', () => {
     try {
       apply();
@@ -3202,20 +3241,13 @@ function viewSettings() {
     title: 'Instellingen',
     nodes: [
       columns([
-      card(h('h2', null, 'Bedrijfsgegevens'),
-        s.company.example ? h('div', { class: 'note' }, 'Dit zijn voorbeeldgegevens.') : null,
-        COMPANY_FIELDS.map(([key, label]) => field(label, company[key]))),
-      card(h('h2', null, 'Logo'),
-        s.logoId ? h('div', { class: 'logo-preview' }, storedImage(s.logoId, 'Huidig logo')) : muted('Nog geen logo.'),
-        fileButton(s.logoId ? 'Ander logo kiezen' : 'Logo kiezen', { accept: 'image/png,image/jpeg,image/svg+xml' }, setLogo),
-        s.logoId ? btn('Logo verwijderen', () => dropLogo(null), 'btn danger') : null),
-      ], [
       card(h('h2', null, 'Facturatie'),
         field('Uurtarief excl. btw (€)', rate),
         field('Betaaltermijn (dagen)', days),
         field('Standaard btw', vat),
         field(`Volgend factuurnummer voor ${year}`, next, 'Alleen aanpassen om verder te nummeren na een ander programma. Sla je nummers over, dan zit er een gat in je reeks.'),
         field('Voettekst op de factuur (optioneel)', footer)),
+      ], [
       card(h('h2', null, 'Proefmodus'),
         h('label', { class: 'check' }, proef, h('span', null, 'Proefmodus aan (facturen zijn niet geldig)'))),
       syncCard(),
@@ -3241,7 +3273,8 @@ function viewMore() {
     nodes: [
       row('personeel', 'Personeel', 'Met wie je werkt'),
       row('materiaal', 'Materiaal', 'Je materiaalprijzen'),
-      row('instellingen', 'Instellingen', 'Eigen gegevens, tarief, logo en back-up'),
+      row('instellingen', 'Instellingen', 'Tarief, facturatie en back-up'),
+      row('bedrijf', companyName(), 'Bedrijfsgegevens en logo'),
     ],
   };
 }
@@ -3263,6 +3296,10 @@ async function start() {
     closeDialogs();
     selectedVisit = null;
     render();
+  });
+  // After a click the menu lets go of focus, so no ring shows up at the next key press.
+  document.querySelector('nav').addEventListener('click', (e) => {
+    if (e.detail) e.target.closest('a')?.blur();
   });
   // These screens are built differently for phone and desktop width.
   wide.addEventListener('change', () => {

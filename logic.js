@@ -881,9 +881,9 @@ export function finaliseInvoice(state, draft) {
   const year = Number(draft.date.slice(0, 4));
   if (!proef) {
     const c = settings.company;
-    if (c.example) throw new Error('De bedrijfsgegevens zijn nog voorbeeldgegevens. Vul je eigen gegevens in bij Instellingen.');
+    if (c.example) throw new Error('De bedrijfsgegevens zijn nog voorbeeldgegevens. Vul je eigen gegevens in bij Bedrijfsgegevens.');
     if (![c.name, c.street, c.zip, c.city, c.vat, c.iban].every((x) => x.trim())) {
-      throw new Error('Vul eerst naam, adres, btw-nummer en IBAN in bij Instellingen.');
+      throw new Error('Vul eerst naam, adres, btw-nummer en IBAN in bij Bedrijfsgegevens.');
     }
     if (![client.street, client.zip, client.city].every((x) => x.trim())) throw new Error('Vul eerst het adres van de klant in.');
     const last = state.invoices.filter((i) => !i.proef).reduce((m, i) => (i.date > m ? i.date : m), '');

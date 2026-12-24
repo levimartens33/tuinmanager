@@ -1,4 +1,4 @@
-const CACHE = 'tuinplanner-v32';
+const CACHE = 'tuinplanner-v34';
 const FILES = [
   './', './index.html', './style.css', './app.js', './logic.js', './store.js', './pdf.js', './sync.js', './sync-core.js',
   './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png', './logo.svg',
