@@ -2760,18 +2760,19 @@ function viewSettings() {
 
   // Everything saves as it is typed. No re-render: that would take the focus away from the next field.
   const before = { ...s.company };
-  const saveCompany = () => {
-    const data = Object.fromEntries(COMPANY_FIELDS.map(([key]) => [key, company[key].value.trim()]));
+  // Only the field being typed in is written, so nothing else on this form can overwrite newer data.
+  const saveCompany = (key) => {
+    const current = state.settings.company;
+    current[key] = company[key].value.trim();
     // Unchanged example data keeps its flag, so it can never end up on a real invoice.
-    const changed = ['name', 'vat', 'iban'].every((key) => data[key] !== before[key]);
-    s.company = { ...data, example: before.example && !changed };
-    s.welcomed = true;
+    current.example = before.example && !['name', 'vat', 'iban'].every((k) => current[k] !== before[k]);
+    state.settings.welcomed = true;
     persist();
     renderBrand();
   };
-  const saved = () => toast(s.company.example ? 'Bewaard. Vervang ook naam, btw-nummer en IBAN van het voorbeeld.' : 'Bewaard.');
-  for (const el of Object.values(company)) {
-    el.addEventListener('input', saveCompany);
+  const saved = () => toast(state.settings.company.example ? 'Bewaard. Vervang ook naam, btw-nummer en IBAN van het voorbeeld.' : 'Bewaard.');
+  for (const [key, el] of Object.entries(company)) {
+    el.addEventListener('input', () => saveCompany(key));
     el.addEventListener('change', saved);
   }
   const keep = (control, apply) => control.addEventListener(control === next ? 'change' : 'input', () => {
