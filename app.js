@@ -2577,12 +2577,13 @@ function viewDraft() {
         btn('Offerte bekijken', () => go(`offerte/${q.id}`)))),
       fromVisits ? muted('Niet alles nu aanrekenen? Verlaag het aantal of tik op "Later factureren": de rest blijft bij nog te factureren. Iets gratis geven? Laat de lijn staan en zet de prijs op 0.') : null,
       columns([
+      // First, so a difference with the offerte is seen before anything else.
+      compareBox,
       card(
         field('Factuurdatum', date),
         field('Vervaldag', due),
         draft.visitIds.length || draft.deposit ? null : field('Datum van het werk (optioneel)', input(draft.workDate, { type: 'date', ...bind(draft, 'workDate') })),
         field('Btw', select(L.VAT_MODES, draft.vatMode, { disabled: Boolean(locked), onchange: (e) => update(() => { draft.vatMode = e.target.value; }) }))),
-      compareBox,
       // The amount of a voorschot follows from the offerte, so there is nothing to edit.
       draft.deposit ? card(draft.lines.map((l) => h('div', { class: 'between' }, h('span', null, l.desc), h('strong', { class: 'nowrap' }, L.euro(L.parseCents(l.price))))))
         : [lines, lineButtons(() => draft.lines, draft.clientId)],
