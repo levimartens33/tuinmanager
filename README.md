@@ -10,6 +10,10 @@ Op een breed scherm (vanaf 900 px) krijg je een desktopweergave; telefoon en com
 - **Planning** toont een dag, week of maand; je keuze wordt op dit toestel onthouden. Op een breed scherm versleep je een werkbon naar een andere dag.
 - Per klant kan je bij "Bewerken" een eigen uurtarief en eigen materiaalprijzen instellen. Leeg = de standaardprijs. Een prijs op de afspraak of werkbon zelf gaat voor. Definitieve facturen veranderen nooit.
 
+## Menu op de gsm
+
+Planning, Klanten, Opvolging en **Meer** (Personeel, Materiaal, Instellingen). Op een breed scherm staan ze allemaal links.
+
 ## Personeel
 
 - Onder **Personeel** zet je de mensen met wie je werkt: naam, telefoon (optioneel) en een kleur. Werk je alleen, laat de lijst leeg; dan verandert er niets.

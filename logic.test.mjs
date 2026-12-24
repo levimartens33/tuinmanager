@@ -745,3 +745,10 @@ test('a signed werkbon and offerte fit in the PDF', () => {
   assert.doesNotMatch(bon, /€|\x80/);
   assert.match(bytes(L.quoteText(s, s.quotes.find((q) => L.quoteSignature(q)))), /1\.3 w 1 J/);
 });
+
+test('an invoice needs its sender and an account number', () => {
+  const full = { name: 'Groen', street: 'Dorp 1', zip: '1755', city: 'Gooik', vat: 'BE 0', iban: 'BE68' };
+  assert.deepEqual(L.missingCompanyFields(full), []);
+  assert.deepEqual(L.missingCompanyFields({ ...full, name: ' ', iban: '' }), ['name', 'iban']);
+  assert.equal(L.missingCompanyFields({}).length, 6);
+});
