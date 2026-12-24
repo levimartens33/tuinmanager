@@ -1,0 +1,22 @@
+[Unit]
+Description=Tuinmanager spraakkoppeling
+After=network.target tuinplanner.service
+# Herstart mee met de server, zodat een update ook hier nieuwe code geeft.
+PartOf=tuinplanner.service
+
+[Service]
+User=tuinplanner
+Environment=DATA_DIR=/var/lib/tuinplanner
+# PUBLIC_URL=https://... (zie INSTALL.md)
+EnvironmentFile=/etc/tuinplanner/spraak.conf
+ExecStart=/usr/bin/env node /opt/tuinplanner/server/spraak.mjs
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/tuinplanner
+
+[Install]
+WantedBy=multi-user.target

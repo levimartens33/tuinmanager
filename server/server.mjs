@@ -30,6 +30,8 @@ export function openStore(dir) {
     CREATE TABLE IF NOT EXISTS devices (id INTEGER PRIMARY KEY, user TEXT NOT NULL, label TEXT NOT NULL, token TEXT NOT NULL UNIQUE, created TEXT NOT NULL, seen TEXT);
     CREATE TABLE IF NOT EXISTS conflicts (id INTEGER PRIMARY KEY, key TEXT NOT NULL, info TEXT NOT NULL, at TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, result TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS voice_clients (id TEXT PRIMARY KEY, name TEXT NOT NULL, redirects TEXT NOT NULL, created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS voice_grants (id INTEGER PRIMARY KEY, user TEXT NOT NULL, client TEXT NOT NULL, access TEXT NOT NULL UNIQUE, access_until INTEGER NOT NULL, refresh TEXT NOT NULL UNIQUE, until INTEGER NOT NULL, created TEXT NOT NULL, seen TEXT);
   `);
   return db;
 }
@@ -37,11 +39,18 @@ export function openStore(dir) {
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 const hashPassword = (password, salt) => scryptSync(password, salt, 64).toString('hex');
 
+export function checkPassword(db, name, password) {
+  const user = db.prepare('SELECT * FROM users WHERE name = ?').get(name);
+  const hash = hashPassword(String(password ?? '').slice(0, 200), user?.salt ?? 'geen');
+  return !!user && timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(user.hash, 'hex'));
+}
+
 export function setUser(db, name, password) {
   if (!name || password.length < 12) throw new Error('Geef een naam en een wachtwoord van minstens 12 tekens.');
   const salt = randomBytes(16).toString('hex');
   db.prepare('INSERT OR REPLACE INTO users VALUES (?, ?, ?)').run(name, salt, hashPassword(password, salt));
   db.prepare('DELETE FROM devices WHERE user = ?').run(name);
+  db.prepare('DELETE FROM voice_grants WHERE user = ?').run(name);
 }
 
 class HttpError extends Error {
@@ -251,9 +260,7 @@ export function createApp(db) {
     const key = String(name ?? '').slice(0, 80);
     const f = failures.get(key);
     if (f && f.count >= 5 && Date.now() - f.at < 15 * 60000) throw new HttpError(429, 'Te veel pogingen. Wacht een kwartier.');
-    const user = db.prepare('SELECT * FROM users WHERE name = ?').get(key);
-    const hash = hashPassword(String(password ?? '').slice(0, 200), user?.salt ?? 'geen');
-    if (!user || !timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(user.hash, 'hex'))) {
+    if (!checkPassword(db, key, password)) {
       if (failures.size > 1000) failures.clear();
       failures.set(key, { count: f && Date.now() - f.at < 15 * 60000 ? f.count + 1 : 1, at: Date.now() });
       throw new HttpError(401, 'Naam of wachtwoord klopt niet.');

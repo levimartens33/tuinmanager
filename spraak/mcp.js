@@ -78,8 +78,14 @@ export async function handleMcp(request, store) {
   }
   const { id, method, params = {} } = message ?? {};
   if (id === undefined) return new Response(null, { status: 202 });
-  const reply = (result) => Response.json({ jsonrpc: '2.0', id, result });
-  const error = (code, text) => Response.json({ jsonrpc: '2.0', id, error: { code, message: text } });
+  // Nieuwere clients proberen dit eerst; een lege 400 doet hen terugvallen op deze versie.
+  if (method === 'server/discover') return new Response(null, { status: 400 });
+  const stream = /text\/event-stream/.test(request.headers.get('accept') ?? '');
+  const send = (body) => stream
+    ? new Response(`event: message\ndata: ${JSON.stringify(body)}\n\n`, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store' } })
+    : Response.json(body);
+  const reply = (result) => send({ jsonrpc: '2.0', id, result });
+  const error = (code, text) => send({ jsonrpc: '2.0', id, error: { code, message: text } });
   if (method === 'initialize') {
     return reply({ protocolVersion: params.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'tuinmanager', version: '0.1' }, instructions: INSTRUCTIONS });
   }

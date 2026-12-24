@@ -1,7 +1,7 @@
 # Tuinmanager met je stem (proefversie)
 
-Een MCP-server waarmee Claude de planning kan voorlezen en een dagverslag kan noteren. Enkel verzonnen
-gegevens. Ze is niet verbonden met de app of de synchronisatieserver.
+Een MCP-server waarmee Claude de planning kan voorlezen en een dagverslag kan noteren. De proefopstelling in deze
+map gebruikt enkel verzonnen gegevens en is niet verbonden met de app of de synchronisatieserver.
 
 ## Wat kan
 
@@ -22,8 +22,8 @@ in de app komt als notitie op de werkbon. Er is geen aparte lijst "na te kijken"
 
 De server moet voor Claude via een publiek https-adres op poort 443 bereikbaar zijn. Twee mogelijkheden:
 
-- Tijdelijk vanaf een computer: `cloudflared tunnel --url http://127.0.0.1:8790`, en zet het geheime pad
-  achter het getoonde adres. Werkt zolang die computer aan staat.
+- Tijdelijk vanaf een computer met `cloudflared tunnel --url http://127.0.0.1:8790`: dat lukte op 24/12/2026
+  niet, claude.ai stopte na het eerste antwoord. Een Worker werkte wel.
 - Blijvend: `npx wrangler deploy` vanuit deze map, daarna `npx wrangler secret put SECRET` (minstens 24
   willekeurige tekens). Gebruik een privéaccount, geen account van een werkgever.
 
@@ -37,10 +37,7 @@ Zinnen om te proberen:
 2. "Ik heb bij Peeters de haag gesnoeid, drie en een half uur, met Jef. Vier zakken boomschors en een kuub
    teelaarde. Zet morgen een werkbon om het snoeiafval op te halen." (Er zijn twee families Peeters.)
 
-## Voor echte gegevens nodig
+## Met echte gegevens
 
-- De server als extra "toestel" op de synchronisatieserver: `sync()` uit `server/server.mjs` gebruiken, zodat
-  dezelfde samenvoegregels gelden.
-- Aanmelden met OAuth in plaats van een geheim in het adres, en toestellen kunnen intrekken.
-- Een publiek adres voor de NAS (Tailscale Funnel of een Cloudflare-tunnel) voor enkel dit onderdeel.
-- Klantnamen, adressen en uren gaan dan ook naar Claude. Dat moet de gebruiker weten en willen.
+`server/spraak.mjs` is dezelfde koppeling als extra toestel op de synchronisatieserver, met aanmelding in plaats
+van een geheim adres. Zie `server/INSTALL.md`. Ze staat nergens aan.
