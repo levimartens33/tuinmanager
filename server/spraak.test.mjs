@@ -86,3 +86,32 @@ test('a day report by voice reaches the other devices; signing in again is neede
   setUser(env.db, 'piet', 'een-ander-wachtwoord');
   assert.equal((await rpc(env, renewed.access_token, 'tools/list')).status, 401);
 });
+
+test('guessing passwords stays blocked when the name keeps changing', async (t) => {
+  const env = await start();
+  t.after(() => env.server.close());
+  const { client_id } = await (await register(env)).json();
+  const tryLogin = async (name, pass) => (await env.form('/oauth/authorize', { client_id, redirect_uri: callback, response_type: 'code', code_challenge: 'c', code_challenge_method: 'S256', name, password: pass })).status;
+  for (let i = 0; i < 5; i++) assert.equal(await tryLogin('piet', 'fout'), 401);
+  assert.equal(await tryLogin('piet', password), 429);
+  for (let i = 0; i < 25; i++) await tryLogin(`ander${i}`, 'fout');
+  assert.equal(await tryLogin('nog-een', 'fout'), 429);
+  assert.equal(await tryLogin('piet', password), 429);
+});
+
+test('wrong types and far dates never reach the database', async (t) => {
+  const env = await start();
+  t.after(() => env.server.close());
+  const { access_token } = await login(env);
+  const [found] = (await call(env, access_token, 'zoek_klant', { naam: 'Peeters Gooik' })).klanten;
+  const before = JSON.stringify(sync(env.db, {}).records);
+  const id = found.klant_id;
+  for (const bad of [{ uren: '3' }, { uren: 3, gedaan: [{ a: 1 }] }, { uren: 3, materiaal: [{ naam: 'zand', aantal: '4' }] }, { uren: 3, notitie: 'x'.repeat(600) }]) {
+    assert.ok((await call(env, access_token, 'controleer_dagverslag', { klant_id: id, ...bad })).fout, JSON.stringify(bad));
+    assert.ok((await call(env, access_token, 'bewaar_dagverslag', { klant_id: id, ...bad, code: 'x' })).fout);
+  }
+  const far = await call(env, access_token, 'controleer_dagverslag', { klant_id: id, volgende: { datum: '2207-01-01', omschrijving: 'x', toch_extra: true } });
+  assert.ok(far.vragen);
+  assert.ok((await call(env, access_token, 'planning', { datum: '9999-01-01' })).fout);
+  assert.equal(JSON.stringify(sync(env.db, {}).records), before);
+});

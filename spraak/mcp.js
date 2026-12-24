@@ -48,10 +48,36 @@ export const TOOLS = [
   { name: 'bewaar_dagverslag', title: 'Dagverslag bewaren', annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }, description: 'Bewaart wat gecontroleerd en door hem bevestigd is. Geef exact dezelfde gegevens als bij de controle, plus de code.', inputSchema: schema({ ...REPORT, code: str('Uit controleer_dagverslag') }, ['klant_id', 'code']) },
 ];
 
+// Wat Claude meestuurt komt in de databank: alleen wat precies de beschreven vorm heeft.
+function clearArgs(spec, value) {
+  if (spec.type === 'object') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+    const out = {};
+    for (const [key, field] of Object.entries(value)) {
+      if (field == null || field === '') continue;
+      if (!Object.hasOwn(spec.properties, key)) continue;
+      const checked = clearArgs(spec.properties[key], field);
+      if (checked === undefined) return undefined;
+      out[key] = checked;
+    }
+    return (spec.required ?? []).every((key) => key in out) ? out : undefined;
+  }
+  if (spec.type === 'array') {
+    if (!Array.isArray(value) || value.length > 30) return undefined;
+    const out = value.map((item) => clearArgs(spec.items, item));
+    return out.includes(undefined) ? undefined : out;
+  }
+  if (spec.type === 'string') return typeof value === 'string' && value.length <= 500 ? value : undefined;
+  if (spec.type === 'number') return Number.isFinite(value) ? value : undefined;
+  return typeof value === spec.type ? value : undefined;
+}
+
 export const todayInBelgium = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Brussels' }).format(now);
 
 /** store: { load(): state, save(state) } */
-export async function callTool(store, name, args, today = todayInBelgium()) {
+export async function callTool(store, name, input, today = todayInBelgium()) {
+  const args = clearArgs(TOOLS.find((t) => t.name === name).inputSchema, input ?? {});
+  if (!args) return { bewaard: false, fout: 'Die gegevens kloppen niet van vorm. Getallen als getal, teksten kort.' };
   const state = await store.load();
   if (name === 'planning') return planning(state, today, args);
   if (name === 'zoek_klant') return zoekKlant(state, today, args);
