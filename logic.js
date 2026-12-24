@@ -835,6 +835,30 @@ export function missingCompanyFields(company) {
   return ['name', 'street', 'zip', 'city', 'vat', 'iban'].filter((key) => !String(company?.[key] ?? '').trim());
 }
 
+/** True unless the account number cannot be right. Empty is not this check's business. */
+export function ibanLooksRight(value) {
+  const iban = String(value ?? '').replace(/\s/g, '').toUpperCase();
+  if (!iban) return true;
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(iban) || (iban.startsWith('BE') && iban.length !== 16)) return false;
+  const digits = (iban.slice(4) + iban.slice(0, 4)).replace(/[A-Z]/g, (c) => String(c.charCodeAt(0) - 55));
+  return [...digits].reduce((rest, d) => (rest * 10 + Number(d)) % 97, 0) === 1;
+}
+
+/** Checks a Belgian VAT number. Numbers of other countries are left alone. */
+export function vatLooksRight(value) {
+  const vat = String(value ?? '').replace(/[\s.\-]/g, '').toUpperCase();
+  if (!vat || /^(?!BE)[A-Z]{2}/.test(vat)) return true;
+  const digits = vat.replace(/^BE/, '');
+  return /^[01]\d{9}$/.test(digits) && 97 - (Number(digits.slice(0, 8)) % 97) === Number(digits.slice(8));
+}
+
+/** A quiet hint under a company field, or nothing. */
+export function companyHint(key, value) {
+  if (key === 'iban' && !ibanLooksRight(value)) return 'Kijk je IBAN nog eens na.';
+  if (key === 'vat' && !vatLooksRight(value)) return 'Kijk je btw-nummer nog eens na.';
+  return '';
+}
+
 export function finaliseInvoice(state, draft) {
   const { settings } = state;
   const proef = settings.proef;
