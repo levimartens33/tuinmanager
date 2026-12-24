@@ -1368,6 +1368,10 @@ function viewClient(id) {
           for (const t of tasks) L.regenerateTask(state, t.id, today);
         }), 'btn primary')
         : [
+          actionBlock([
+            btn('+ Werkbon', () => newWorkorder({ clientId: id }), 'btn primary'),
+            btn('+ Offerte', () => quoteDialog(id)),
+          ], btn(state.invoices.some((i) => i.client.id === id) ? 'Klant archiveren' : 'Klant verwijderen', () => deleteClient(client), 'btn danger')),
           h('h2', null, 'Terugkerend onderhoud'),
           tasks.map((t) => card(
             h('strong', null, t.desc),
@@ -1381,8 +1385,6 @@ function viewClient(id) {
                 if (state.timer && !visitById(state.timer.visitId)) state.timer = null;
               }), true), 'btn danger')))),
           btn('+ Onderhoud toevoegen', () => taskDialog(id, null)),
-          btn('+ Werkbon', () => newWorkorder({ clientId: id }), 'btn primary'),
-          btn('+ Offerte', () => quoteDialog(id)),
         ],
       state.quotes.some((q) => q.clientId === id) ? [h('h2', null, 'Offertes'), state.quotes.filter((q) => q.clientId === id).reverse().map(quoteCard)] : null,
       invoices.length ? [h('h2', null, 'Facturen'), invoices.map((i) => h('a', { class: 'card', href: `#factuur/${i.id}` },
@@ -1391,7 +1393,6 @@ function viewClient(id) {
         invoiceStatus(i)))] : null,
       upcoming.length ? [h('h2', null, 'Gepland'), upcoming.map(visitCard)] : null,
       done.length ? [h('h2', null, 'Laatst uitgevoerd'), done.map((v) => h('a', { class: 'card', href: `#bon/${v.id}` }, h('strong', null, L.fmtDayYear(v.date)), h('span', { class: 'muted' }, v.desc), who(v)))] : null,
-      client.archived ? null : btn(state.invoices.some((i) => i.client.id === id) ? 'Klant archiveren' : 'Klant verwijderen', () => deleteClient(client), 'btn danger'),
       ]),
     ],
   };
@@ -1624,17 +1625,26 @@ function signVisitDialog(v) {
   });
 }
 
-/** What is stored under a document: the signature that holds, a warning for an outdated one, or a way to sign. */
-function signatureCard({ valid, stored, sign, remove }) {
-  if (valid) {
-    return card(h('h2', null, 'Handtekening'), signatureImage(valid), muted(`${valid.name}, ${L.fmtDate(valid.date)}`),
-      btn('Handtekening wissen', () => confirmDialog('Handtekening wissen?', `De handtekening van ${valid.name} verdwijnt.`, 'Wissen', () => update(remove), true), 'btn link'));
-  }
-  return [
-    stored ? h('div', { class: 'note warn' }, `Gewijzigd nadat ${stored.name} op ${L.fmtDate(stored.date)} tekende. Die handtekening telt niet meer en staat niet op de pdf.`) : null,
-    sign ? btn(stored ? 'Opnieuw laten tekenen' : 'Klant laten tekenen', sign) : null,
-  ];
+/**
+ * The buttons of a document, all the same width: what you usually do next first, then the rest
+ * of the everyday actions. Undoing and removing sit behind "Meer acties".
+ */
+function actionBlock(main, more = []) {
+  const rest = [more].flat(Infinity).filter(Boolean);
+  return h('div', { class: 'act no-print' }, main,
+    rest.length ? h('details', { class: 'more-fields' }, h('summary', null, 'Meer acties'), rest) : null);
 }
+
+/** What is stored under a document: the signature that holds, or a warning for an outdated one. */
+function signatureCard({ valid, stored }) {
+  if (valid) return card(h('h2', null, 'Handtekening'), signatureImage(valid), muted(`${valid.name}, ${L.fmtDate(valid.date)}`));
+  return stored ? h('div', { class: 'note warn' }, `Gewijzigd nadat ${stored.name} op ${L.fmtDate(stored.date)} tekende. Die handtekening telt niet meer en staat niet op de pdf.`) : null;
+}
+
+const signButton = ({ valid, stored, sign }) => (!valid && sign ? btn(stored ? 'Opnieuw laten tekenen' : 'Klant laten tekenen', sign) : null);
+
+const wipeSignature = ({ valid, remove }) => (valid ? btn('Handtekening wissen',
+  () => confirmDialog('Handtekening wissen?', `De handtekening van ${valid.name} verdwijnt.`, 'Wissen', () => update(remove), true)) : null);
 
 const signedBadge = (valid, stored) => (valid ? badge('Getekend', 'ok') : stored ? badge('Opnieuw tekenen') : null);
 
@@ -1712,12 +1722,7 @@ function remindInvoice(inv) {
 }
 
 /** The reminder button of a document, with the last time and a way to undo that mark. */
-function remindControl(date, remind, unmark) {
-  return [
-    btn('Herinnering sturen', remind),
-    date ? h('div', { class: 'between' }, muted(`Laatst herinnerd op ${L.fmtDate(date)}.`), btn('Toch niet herinnerd', unmark, 'btn link')) : null,
-  ];
-}
+const remindedText = (date) => (date ? muted(`Laatst herinnerd op ${L.fmtDate(date)}.`) : null);
 
 /* ---------- Werkbon ---------- */
 
@@ -1948,6 +1953,8 @@ function viewWorkOrder(id) {
     h('h2', null, 'Nog te factureren'),
     open.map((p) => h('div', { class: 'between' }, h('span', null, `${L.decStr(p.qty)} ${p.unit} · ${p.desc}`), h('span', null, L.euro(L.lineAmount(p.qty, p.priceCents))))),
     h('div', { class: 'between total' }, h('span', null, 'Excl. btw'), h('span', null, L.euro(L.partsAmount(open))))) : null;
+  const signature = { valid: L.visitSignature(v), stored: v.signature, sign: () => signVisitDialog(v), remove: () => { delete v.signature; } };
+  const unlink = covering ? btn('Loskoppelen van offerte', () => update(() => L.linkQuote(state, v, null))) : null;
   // A released proef invoice can still be looked up.
   const released = !invoices.length && state.invoices.find((i) => i.id === v.invoiceId);
   return {
@@ -1976,29 +1983,30 @@ function viewWorkOrder(id) {
       card(field('Opmerkingen', remarks), locked ? null : field('Uitgevoerd op', workDate, `Gepland op ${L.fmtDayYear(v.date)}.`)),
       summary,
       rest,
-      locked ? [
-        signatureCard({ valid: L.visitSignature(v), stored: v.signature, sign: () => signVisitDialog(v), remove: () => { delete v.signature; } }),
-        btn('Werkbon als pdf', () => go(`bonblad/${v.id}`)),
-      ] : v.signature ? h('div', { class: 'note warn' }, `${v.signature.name} tekende deze werkbon op ${L.fmtDate(v.signature.date)}. Wijzig je iets aan het werk, dan telt die handtekening niet meer.`) : null,
-      !locked ? [
+      locked ? signatureCard(signature)
+        : v.signature ? h('div', { class: 'note warn' }, `${v.signature.name} tekende deze werkbon op ${L.fmtDate(v.signature.date)}. Wijzig je iets aan het werk, dan telt die handtekening niet meer.`) : null,
+      locked && !open.length ? h('div', { class: 'note' }, 'Afgesloten: alles staat op een factuur.') : null,
+      !locked ? actionBlock([
         btn('Werkbon is uitgevoerd', () => finishVisit(v, workDate.value), 'btn primary big-action'),
         btn('Planning wijzigen', () => jobDialog({ visit: v })),
+      ], [
+        unlink,
         btn('Werkbon verwijderen', () => removeVisit(v, () => go(bonFrom)), 'btn danger'),
-      ] : [
-        covering ? btn('Factuur van offerte maken', () => invoiceQuote(covering), 'btn primary big-action') : [
-          open.length ? btn(invoices.length ? 'Factuur maken voor de rest' : 'Factuur maken', () => billVisit(v), 'btn primary big-action') : null,
-          open.length ? btn('Afsluiten', () => closeDialog(v)) : null,
-        ],
-        open.length ? null : h('div', { class: 'note' }, 'Afgesloten: alles staat op een factuur.'),
-        // Once something is invoiced the werkbon stays as it is.
-        invoices.length ? null : [
-          // The day of the work stays filled in, so finishing again does not move it to today.
-          btn('Werkbon heropenen', () => update(() => { v.status = 'open'; v.invoiceId = null; v.workDate = v.date; })),
-          btn('Werkbon verwijderen', () => removeVisit(v, () => go(bonFrom)), 'btn danger'),
-        ],
+      ]) : actionBlock([
+        covering ? btn('Factuur van offerte maken', () => invoiceQuote(covering), 'btn primary big-action')
+          : open.length ? btn(invoices.length ? 'Factuur maken voor de rest' : 'Factuur maken', () => billVisit(v), 'btn primary big-action') : null,
         released ? h('a', { class: 'btn', href: `#factuur/${released.id}` }, 'Bekijk de factuur') : null,
-      ],
-      covering ? btn('Loskoppelen van offerte', () => update(() => L.linkQuote(state, v, null)), 'btn link') : null,
+        btn('Werkbon als pdf', () => go(`bonblad/${v.id}`)),
+        signButton(signature),
+      ], [
+        !covering && open.length ? btn('Afsluiten', () => closeDialog(v)) : null,
+        // Once something is invoiced the werkbon stays as it is.
+        // The day of the work stays filled in, so finishing again does not move it to today.
+        invoices.length ? null : btn('Werkbon heropenen', () => update(() => { v.status = 'open'; v.invoiceId = null; v.workDate = v.date; })),
+        wipeSignature(signature),
+        unlink,
+        invoices.length ? null : btn('Werkbon verwijderen', () => removeVisit(v, () => go(bonFrom)), 'btn danger'),
+      ]),
       ]),
     ],
   };
@@ -2009,6 +2017,7 @@ function viewWorkOrderPaper(id) {
   const v = visitById(id);
   if (!v || v.status !== 'done') return notFound('werkbonnen');
   const doc = L.werkbonText(state, v);
+  const signature = { valid: L.visitSignature(v), stored: v.signature, sign: () => signVisitDialog(v), remove: () => { delete v.signature; } };
   return {
     title: clientName(v.clientId),
     kicker: `Werkbon · ${L.fmtDayYear(v.date)}`,
@@ -2016,8 +2025,8 @@ function viewWorkOrderPaper(id) {
     nodes: [
       backLink(`bon/${v.id}`, 'Werkbon'),
       h('div', { class: 'stack no-print' },
-        signatureCard({ valid: L.visitSignature(v), stored: v.signature, sign: () => signVisitDialog(v), remove: () => { delete v.signature; } }),
-        pdfActions(doc, state.settings.logoId)),
+        signatureCard(signature),
+        actionBlock([pdfActions(doc, state.settings.logoId), signButton(signature)], wipeSignature(signature))),
       paper(doc, state.settings.logoId),
     ],
   };
@@ -2522,23 +2531,20 @@ function downloadFile(file) {
 }
 
 /** The mark "doorgestuurd", set by sharing or by hand, and undone here. */
-function sentControl(date, set) {
-  return date
-    ? h('div', { class: 'between' }, muted(`Doorgestuurd op ${L.fmtDate(date)}.`), btn('Toch niet doorgestuurd', () => set(false), 'btn link'))
-    : btn('Markeer als doorgestuurd', () => set(true));
-}
+const sentText = (date) => (date ? muted(`Doorgestuurd op ${L.fmtDate(date)}.`) : null);
+const markSent = (date, set) => (date ? null : btn('Markeer als doorgestuurd', () => set(true)));
 
 /**
  * Share and save buttons for one invoice or offerte. The file is made beforehand, because a phone only lets
  * the app share right after a tap.
  */
-function pdfActions(doc, logoId, onShared) {
+function pdfActions(doc, logoId, onShared, primary = true) {
   let file = null;
   const share = btn('Delen via WhatsApp of mail', () => {
     navigator.share({ files: [file] }).then(() => onShared?.()).catch((err) => {
       if (err.name !== 'AbortError') toast('Delen lukt niet. Kies "Pdf bewaren" en voeg het bestand zelf toe.');
     });
-  }, 'btn primary', { disabled: true });
+  }, primary ? 'btn primary' : 'btn', { disabled: true });
   const save = btn('Pdf bewaren', () => downloadFile(file), 'btn', { disabled: true });
   const hint = h('p', { class: 'muted', hidden: true });
   pdfFile(doc, logoId).then((made) => {
@@ -2547,7 +2553,7 @@ function pdfActions(doc, logoId, onShared) {
     if (navigator.canShare?.({ files: [file] })) share.disabled = false;
     else {
       share.hidden = true;
-      save.className = 'btn primary';
+      if (primary) save.className = 'btn primary';
       hint.textContent = 'Dit toestel kan niet rechtstreeks delen. Bewaar de pdf en voeg ze toe in WhatsApp of je mail.';
       hint.hidden = false;
     }
@@ -2563,6 +2569,8 @@ function pdfActions(doc, logoId, onShared) {
 function viewInvoice(id) {
   const inv = state.invoices.find((i) => i.id === id);
   if (!inv) return notFound('facturen');
+  const sent = (on) => setInvoiceSent(inv, on);
+  const canRemind = L.canRemindInvoice(inv, today);
   return {
     title: inv.number,
     kicker: inv.client.name,
@@ -2576,11 +2584,19 @@ function viewInvoice(id) {
       ]),
       peppolWarning(inv.client.vat),
       h('div', { class: 'stack no-print' },
-        pdfActions(L.invoiceText(inv), inv.company.logoId, () => setInvoiceSent(inv, true)),
-        sentControl(inv.sent, (sent) => setInvoiceSent(inv, sent)),
-        L.canRemindInvoice(inv, today) ? remindControl(inv.reminded, () => remindInvoice(inv), () => update(() => L.markReminded(inv, null))) : null,
-        btn(inv.paid ? 'Toch niet betaald' : 'Markeer als betaald', () => update(() => { inv.paid = inv.paid ? null : today; })),
-        inv.paid ? muted(`Betaald gemarkeerd op ${L.fmtDate(inv.paid)}.`) : null),
+        sentText(inv.sent),
+        canRemind ? remindedText(inv.reminded) : null,
+        inv.paid ? muted(`Betaald gemarkeerd op ${L.fmtDate(inv.paid)}.`) : null,
+        actionBlock([
+          pdfActions(L.invoiceText(inv), inv.company.logoId, () => sent(true), !inv.sent && !inv.paid),
+          markSent(inv.sent, sent),
+          canRemind ? btn('Herinnering sturen', () => remindInvoice(inv)) : null,
+          inv.paid ? null : btn('Markeer als betaald', () => update(() => { inv.paid = today; }), inv.sent ? 'btn primary' : 'btn'),
+        ], [
+          inv.sent ? btn('Toch niet doorgestuurd', () => sent(false)) : null,
+          canRemind && inv.reminded ? btn('Toch niet herinnerd', () => update(() => L.markReminded(inv, null))) : null,
+          inv.paid ? btn('Toch niet betaald', () => update(() => { inv.paid = null; })) : null,
+        ])),
       paper(L.invoiceText(inv), inv.company.logoId),
     ],
   };
@@ -2767,7 +2783,10 @@ function viewQuote(id) {
     if (status === 'accepted' || !quote.signature) run();
     else confirmDialog('Handtekening wissen?', `${quote.signature.name} tekende voor akkoord. Die handtekening verdwijnt als je verdergaat.`, 'Verdergaan', run, true);
   };
-  const signing = (sign) => signatureCard({ valid: L.quoteSignature(quote), stored: quote.signature, sign, remove: () => { delete quote.signature; } });
+  const signature = {
+    valid: L.quoteSignature(quote), stored: quote.signature, remove: () => { delete quote.signature; },
+    sign: doc ? () => signQuoteDialog(quote) : null,
+  };
   const remove = () => confirmDialog('Offerte verwijderen?', `${quote.number} voor ${clientName(quote.clientId)}.`, 'Verwijderen', () => {
     for (const v of state.visits) if (v.quoteId === quote.id) v.quoteId = null;
     state.quotes = state.quotes.filter((q) => q.id !== quote.id);
@@ -2781,6 +2800,50 @@ function viewQuote(id) {
       && (v.status === 'done' || !v.taskId)).sort((a, b) => a.date.localeCompare(b.date))
     : [];
   const allDone = visits.length > 0 && visits.every((v) => v.status === 'done');
+  const waiting = key === 'open' || key === 'expired';
+  const accepted = key === 'accepted';
+  const sent = L.isQuoteSent(quote) ? quote.sent : null;
+  const setSent = (on) => setQuoteSent(quote, on);
+  const canRemind = !problem && L.canRemindQuote(state, quote, today);
+  const signable = waiting || accepted;
+
+  // Built when the page is put together, so the pdf is only made for an offerte that can be shown.
+  const quoteActions = () => {
+    const pdf = problem ? null : pdfActions(doc, state.settings.logoId, () => setSent(true), !sent && waiting);
+    const paperwork = [
+      pdf,
+      problem ? null : markSent(sent, setSent),
+      canRemind ? btn('Herinnering sturen', () => remindQuote(quote)) : null,
+      signable ? signButton(signature) : null,
+    ];
+    return [
+      signable || key === 'invoiced' ? signatureCard(signable ? signature : { valid: signature.valid }) : null,
+      problem ? null : sentText(sent),
+      canRemind ? remindedText(L.quoteReminded(quote)) : null,
+      accepted ? muted(`Akkoord op ${L.fmtDate(quote.decided)}. ${visits.length ? 'Is het werk uitgevoerd, maak dan de factuur.' : 'Nog geen werkbon: plan het werk in of noteer je uren.'}`) : null,
+      waiting ? [
+        actionBlock(paperwork),
+        h('h2', null, 'Wat zei de klant?'),
+        h('div', { class: 'act' }, h('div', { class: 'row' },
+          btn('Akkoord', () => set('accepted'), sent || problem ? 'btn primary' : 'btn', { disabled: !doc }),
+          btn('Gaat niet door', () => set('declined')))),
+      ] : null,
+      actionBlock([
+        accepted && !visits.length ? btn('+ Werkbon', () => newWorkorder({ clientId: quote.clientId, quote }), 'btn primary big-action') : null,
+        accepted ? btn('Factuur maken', () => invoiceQuote(quote), allDone ? 'btn primary big-action' : 'btn') : null,
+        accepted && visits.length ? btn('+ Werkbon', () => newWorkorder({ clientId: quote.clientId, quote })) : null,
+        waiting ? btn('Offerte aanpassen', () => go(`offertebewerk/${quote.id}`)) : paperwork,
+        key === 'declined' ? btn('Toch nog open', () => set('open')) : null,
+      ], [
+        candidates.length ? btn('Werkbon koppelen', () => linkDialog(quote, candidates)) : null,
+        accepted ? btn('Toch nog niet goedgekeurd', () => set('open')) : null,
+        sent && !problem ? btn('Toch niet doorgestuurd', () => setSent(false)) : null,
+        canRemind && L.quoteReminded(quote) ? btn('Toch niet herinnerd', () => update(() => L.markReminded(quote, null))) : null,
+        signable || key === 'invoiced' ? wipeSignature(signature) : null,
+        waiting || key === 'declined' ? btn('Verwijderen', remove, 'btn danger') : null,
+      ]),
+    ];
+  };
   return {
     title: quote.title || quote.number,
     kicker: `Offerte voor ${clientName(quote.clientId)}`,
@@ -2794,32 +2857,8 @@ function viewQuote(id) {
           ...visits.map((v) => [`bon/${v.id}`, `Werkbon ${L.fmtDay(v.date)}`]),
           invoice ? [`factuur/${invoice.id}`, `Factuur ${invoice.number}`] : null,
         ]),
-        problem ? h('div', { class: 'note warn' }, problem) : [
-          pdfActions(doc, state.settings.logoId, () => setQuoteSent(quote, true)),
-          sentControl(L.isQuoteSent(quote) ? quote.sent : null, (sent) => setQuoteSent(quote, sent)),
-          L.canRemindQuote(state, quote, today)
-            ? remindControl(L.quoteReminded(quote), () => remindQuote(quote), () => update(() => L.markReminded(quote, null))) : null,
-        ],
-        key === 'open' || key === 'expired' || key === 'accepted' ? signing(doc ? () => signQuoteDialog(quote) : null) : null,
-        key === 'invoiced' && L.quoteSignature(quote) ? signing(null) : null,
-        key === 'open' || key === 'expired' ? [
-          h('h2', null, 'Wat zei de klant?'),
-          h('div', { class: 'row' },
-            btn('Akkoord', () => set('accepted'), 'btn primary', { disabled: !doc }),
-            btn('Gaat niet door', () => set('declined'))),
-          btn('Offerte aanpassen', () => go(`offertebewerk/${quote.id}`)),
-          btn('Verwijderen', remove, 'btn danger'),
-        ] : null,
-        key === 'accepted' ? [
-          muted(`Akkoord op ${L.fmtDate(quote.decided)}. ${visits.length ? 'Is het werk uitgevoerd, maak dan de factuur.' : 'Nog geen werkbon: plan het werk in of noteer je uren.'}`),
-          visits.length ? null : btn('+ Werkbon', () => newWorkorder({ clientId: quote.clientId, quote }), 'btn primary big-action'),
-          btn('Factuur maken', () => invoiceQuote(quote), allDone ? 'btn primary big-action' : 'btn'),
-          h('div', { class: 'row' },
-            visits.length ? btn('+ Werkbon', () => newWorkorder({ clientId: quote.clientId, quote })) : null,
-            candidates.length ? btn('Werkbon koppelen', () => linkDialog(quote, candidates)) : null),
-          btn('Toch nog niet goedgekeurd', () => set('open'), 'btn link'),
-        ] : null,
-        key === 'declined' ? [btn('Toch nog open', () => set('open')), btn('Verwijderen', remove, 'btn danger')] : null),
+        problem ? h('div', { class: 'note warn' }, problem) : null,
+        quoteActions()),
       doc ? paper(doc, state.settings.logoId) : null,
     ],
   };

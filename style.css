@@ -303,6 +303,14 @@ a.note::after { position: static; transform: none; }
 .more-fields summary::before { content: "›" / ""; font-size: 24px; line-height: 1; }
 .more-fields[open] summary::before { transform: rotate(90deg); }
 
+/* The actions of a document: one column, one width. */
+.act { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 420px; }
+.act .btn:not(.link) { width: 100%; min-height: 48px; padding: 8px 14px; }
+.act .row > .btn.btn { flex: 1 1 0; }
+.act .more-fields { display: block; }
+.act .more-fields > .btn { display: flex; margin-top: 8px; }
+.act .more-fields > .btn.danger { margin-top: 24px; }
+
 /* "+ Werkbon" stays within reach of the thumb. */
 @media screen and (max-width: 899px) {
   .view-planning > .agenda-actions { position: sticky; bottom: -16px; margin-bottom: -4px; padding: 8px 0; background: var(--bg); z-index: 2; }
