@@ -1595,6 +1595,9 @@ function finishVisit(v, workDate) {
   update(() => {
     v.status = 'done';
     v.touched = true;
+    // A note that was typed but not added yet goes along.
+    if (v.noteDraft?.trim()) v.remarks = [v.remarks, v.noteDraft.trim()].filter(Boolean).join('\n');
+    delete v.noteDraft;
     // Kept so that removing the date puts the werkbon back where it was planned.
     v.plannedDate = v.date;
     v.date = workDate;
@@ -1753,7 +1756,38 @@ function viewWorkOrder(id) {
       render();
     }));
 
-  const remarks = textarea(v.remarks, { disabled: locked, oninput: (e) => { v.remarks = e.target.value; touch(); } });
+  // Notes are the lines of `remarks`, so older text, back-ups and synced devices keep working.
+  const notes = v.remarks.split('\n').map((x) => x.trim()).filter(Boolean);
+  const setNotes = (list) => change(() => { v.remarks = list.join('\n'); });
+  // What is typed but not yet added is kept with the werkbon, so a redraw or closing the app does not lose it.
+  const newNote = input(v.noteDraft || '', { 'aria-label': 'Nieuwe notitie', placeholder: 'Nieuwe notitie', oninput: (e) => { v.noteDraft = e.target.value; touch(); } });
+  const addNote = () => {
+    const text = newNote.value.trim();
+    if (!text) return;
+    delete v.noteDraft;
+    setNotes([...notes, text]);
+  };
+  newNote.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addNote(); } });
+  const editNote = (i) => {
+    const text = input(notes[i]);
+    dialog('Notitie bewerken', field('Notitie', text), [
+      {
+        label: 'Bewaren', cls: 'btn primary', run() {
+          if (!text.value.trim()) throw invalid(text, 'Vul de notitie in, of verwijder ze met het kruisje.');
+          setNotes(notes.map((x, n) => (n === i ? text.value.trim() : x)));
+        },
+      },
+      { label: 'Annuleren' },
+    ]);
+  };
+  const noteList = card(
+    h('h2', null, 'Notities (intern)'),
+    notes.map((text, i) => h('div', { class: 'item note-line' },
+      h('span', { class: 'grow' }, text),
+      locked ? null : btn('✎', () => editNote(i), 'btn step', { 'aria-label': `Notitie bewerken: ${text}` }),
+      locked ? null : btn('×', () => confirmDialog('Notitie verwijderen?', text, 'Verwijderen', () => setNotes(notes.filter((x, n) => n !== i)), true), 'btn step', { 'aria-label': `Notitie verwijderen: ${text}` }))),
+    locked && !notes.length ? muted('Geen notities.') : null,
+    locked ? null : h('div', { class: 'item' }, newNote, btn('Toevoegen', addNote)));
 
   const sum = L.totals(L.visitParts(state, v), state.settings.vatMode);
   const invoices = L.visitInvoices(state, v);
@@ -1818,7 +1852,7 @@ function viewWorkOrder(id) {
       dates, time, crew, checks, materials,
       ], [
       card(h('h2', null, "Foto's"), photoBlock('before', 'Voor'), photoBlock('after', 'Na')),
-      card(field('Opmerkingen', remarks)),
+      noteList,
       summary,
       rest,
       locked ? signatureCard(signature)
