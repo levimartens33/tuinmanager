@@ -652,6 +652,11 @@ export function parseLines(draftLines) {
 }
 
 /** Turns the draft into a numbered invoice with snapshots. Throws (without changes) if invalid. */
+/** What every invoice needs to name its sender and to be paid. Returns the keys that are still empty. */
+export function missingCompanyFields(company) {
+  return ['name', 'street', 'zip', 'city', 'vat', 'iban'].filter((key) => !String(company?.[key] ?? '').trim());
+}
+
 export function finaliseInvoice(state, draft) {
   const { settings } = state;
   const proef = settings.proef;
