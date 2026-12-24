@@ -13,7 +13,6 @@ try {
   const stored = localStorage.getItem(MODE_KEY);
   if (stored === 'week' || stored === 'month') planMode = stored;
 } catch { /* private mode */ }
-let selectedVisit = null;
 let clientSearch = '';
 let showArchived = false;
 // Planning filter: '' everyone, 'none' nobody assigned, otherwise a staff id.
@@ -29,6 +28,9 @@ let followStep = 'offertes';
 let demo = false;
 // The screen a werkbon was opened from.
 let bonFrom = 'werkbonnen';
+let bonFromId = '';
+// Where the planning was scrolled to when a werkbon was opened.
+let planScroll = 0;
 let lastRoute = '';
 let draggedVisit = null;
 // What is typed on the first screen, kept while that screen is rebuilt.
@@ -513,8 +515,15 @@ function render() {
     planning: viewPlanning, klanten: viewClients, klant: viewClient, werkbonnen: viewWorkOrders, bon: viewWorkOrder, bonblad: viewWorkOrderPaper,
     personeel: viewStaff, materiaal: viewMaterials, offertes: viewQuotes, offerte: viewQuote, offertebewerk: viewQuoteEdit, facturen: viewInvoices, concept: viewDraft, factuur: viewInvoice, instellingen: viewSettings, bedrijf: viewCompany, meer: viewMore,
   };
-  const scroll = route === lastRoute ? $main.scrollTop : 0;
-  if (view === 'bon' && !/^bon(blad)?\//.test(lastRoute)) bonFrom = lastRoute.startsWith('planning/') ? 'planning' : 'werkbonnen';
+  if (lastRoute.startsWith('planning/')) planScroll = $main.scrollTop;
+  // Back in the planning after a werkbon: the same place as before.
+  const fromBon = view === 'planning' && /^bon(blad)?\//.test(lastRoute);
+  const scroll = route === lastRoute ? $main.scrollTop : fromBon ? planScroll : 0;
+  // A detour from a werkbon (klantfiche, factuur, pdf) does not change where it was opened from.
+  if (view === 'bon' && !/^bon(blad)?\//.test(lastRoute) && (lastRoute.startsWith('planning/') || id !== bonFromId)) {
+    bonFrom = lastRoute.startsWith('planning/') ? 'planning' : 'werkbonnen';
+    bonFromId = id;
+  }
   const setup = needsSetup();
   document.body.classList.toggle('setup', setup);
   const page = setup ? viewSetup() : (views[view] || viewPlanning)(id);
@@ -610,7 +619,6 @@ function rain() {
 
 function setMode(mode, remember = true) {
   planMode = mode;
-  selectedVisit = null;
   if (!remember) return;
   try { localStorage.setItem(MODE_KEY, mode); } catch { /* private mode: not remembered */ }
 }
@@ -644,7 +652,6 @@ function periodPicker() {
     onchange: () => {
       if (!L.isDate(date.value)) return;
       planDate = date.value;
-      selectedVisit = null;
       render();
     },
   });
@@ -655,7 +662,6 @@ function viewPlanning() {
   const month = planMode === 'month';
   const shift = (n) => () => {
     planDate = month ? L.addMonths(planDate, n) : L.addDays(planDate, planMode === 'week' ? n * 7 : n);
-    selectedVisit = null;
     render();
   };
   const filter = staffFilter();
@@ -667,7 +673,7 @@ function viewPlanning() {
       btn('‹', shift(-1), 'btn', { 'aria-label': 'Vorige' }),
       periodPicker(),
       btn('›', shift(1), 'btn', { 'aria-label': 'Volgende' }),
-      btn('Vandaag', () => { planDate = today; selectedVisit = null; render(); })));
+      btn('Vandaag', () => { planDate = today; render(); })));
   return { title: 'Planning', kicker: state.settings.proef ? 'Proefmodus' : '', nodes: [bar, filter, view.nodes] };
 }
 
@@ -678,7 +684,7 @@ function staffFilter() {
   if (!people.length) { planStaff = ''; return null; }
   return h('div', { class: 'status-bar staff-filter', role: 'group', 'aria-label': 'Toon de planning van' },
     [{ id: '', name: 'Iedereen' }, ...people, { id: 'none', name: 'Niemand' }].map((p) => btn([p.color ? dot(p) : null, p.name],
-      () => { planStaff = p.id; selectedVisit = null; render(); }, 'status-chip person', { 'aria-pressed': String(planStaff === p.id) })));
+      () => { planStaff = p.id; render(); }, 'status-chip person', { 'aria-pressed': String(planStaff === p.id) })));
 }
 
 /** The visits of the planning, narrowed to the chosen person. */
@@ -731,7 +737,6 @@ function moveTo(v, date) {
   if (!L.isDate(date)) return;
   update(() => {
     if (L.moveVisit(v, date)) toast(`${clientName(v.clientId)} verplaatst naar ${L.fmtDayYear(date)}.`);
-    selectedVisit = null;
   });
 }
 
@@ -755,7 +760,6 @@ function removeVisit(v, after) {
   confirmDialog('Werkbon verwijderen?', `${clientName(v.clientId)} – ${v.desc} op ${L.fmtDayYear(v.date)}. Alleen deze werkbon wordt verwijderd, ingevulde gegevens en foto's gaan verloren.`, 'Verwijderen', async () => {
     if (state.timer?.visitId === v.id) state.timer = null;
     const photos = L.deleteVisit(v);
-    selectedVisit = null;
     if (await persist()) await db.deletePhotos(photos);
     after?.();
     render();
@@ -763,43 +767,19 @@ function removeVisit(v, after) {
 }
 
 function weekVisit(v) {
-  const selected = selectedVisit === v.id;
-  const chip = btn(
-    `${clientName(v.clientId)} · ${v.desc} (${L.decStr(v.hours)} u)${whoText(v) ? ` · ${whoText(v)}` : ''}${v.status === 'done' ? ' · uitgevoerd' : ''}`,
-    () => { selectedVisit = selected ? null : v.id; render(); },
-    `chip${selected ? ' on' : ''}`, { 'aria-expanded': String(selected) });
-  return selected ? [chip, movePanel(v, 6)] : chip;
-}
-
-function movePanel(v, dayCount) {
-  const date = input(v.date, { type: 'date' });
-  const monday = L.startOfWeek(v.date);
-  return h('div', { class: 'move' },
-    v.status === 'open' ? [
-      h('div', { class: 'days' }, [0, 1, 2, 3, 4, 5, 6].slice(0, dayCount).map((i) => {
-        const d = L.addDays(monday, i);
-        return btn(L.DAY_NAMES[i], () => moveTo(v, d), 'btn small', { 'aria-label': `Verplaats naar ${L.fmtDay(d)}`, disabled: d === v.date });
-      })),
-      h('div', { class: 'row end' }, field('Andere datum', date), btn('Verplaats', () => moveTo(v, date.value))),
-    ] : null,
-    h('div', { class: 'row' },
-      h('a', { class: 'btn', href: `#bon/${v.id}` }, 'Werkbon'),
-      v.status === 'open' ? btn('Verwijderen', () => removeVisit(v), 'btn danger') : null));
+  return h('a', { class: 'chip', href: `#bon/${v.id}` },
+    `${clientName(v.clientId)} · ${v.desc} (${L.decStr(v.hours)} u)${whoText(v) ? ` · ${whoText(v)}` : ''}${v.status === 'done' ? ' · uitgevoerd' : ''}`);
 }
 
 /** Desktop card; open visits can be dragged to another day. `compact` is the month chip. */
 function calendarCard(v, compact) {
   const open = v.status === 'open';
-  const selected = selectedVisit === v.id;
-  const toggle = () => { selectedVisit = selected ? null : v.id; render(); };
   const hours = `${L.decStr(v.hours)} u${open ? '' : ' · uitgevoerd'}`;
-  // A div, because Firefox cannot drag a button.
-  return h('div', {
-    class: `event${compact ? ' compact' : ''}${selected ? ' on' : ''}${open ? '' : ' done'}`, role: 'button', tabindex: '0', 'aria-expanded': String(selected),
+  return h('a', {
+    class: `event${compact ? ' compact' : ''}${open ? '' : ' done'}`, href: `#bon/${v.id}`,
     title: compact ? [clientName(v.clientId), v.desc, hours, whoText(v)].filter(Boolean).join(' · ') : null,
-    draggable: open ? 'true' : null,
-    onclick: toggle,
-    onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } },
+    // Links drag by themselves, so finished work says no.
+    draggable: String(open),
     ondragstart: (e) => { draggedVisit = v.id; e.dataTransfer.setData('text/plain', v.id); e.dataTransfer.effectAllowed = 'move'; },
     ondragend: () => { draggedVisit = null; },
   },
@@ -825,12 +805,6 @@ function dropTarget(el, date) {
     if (v && v.date !== date) moveTo(v, date);
   });
   return el;
-}
-
-/** Move panel above a desktop calendar for the clicked visit. */
-function selectedPanel(from, to) {
-  const v = plannedVisits().find((x) => x.id === selectedVisit && x.date >= from && x.date <= to);
-  return v ? card(h('strong', null, `${clientName(v.clientId)} · ${v.desc} · ${L.fmtDay(v.date)}`), movePanel(v, 7)) : null;
 }
 
 /* ----- week ----- */
@@ -869,12 +843,7 @@ function weekView() {
       visits.map(weekVisit),
       btn('+ werkbon', () => newWorkorder({ date }), 'btn link', { 'aria-label': `Werkbon toevoegen op ${L.fmtDay(date)}` }));
   });
-  return {
-    nodes: wide.matches ? [
-      selectedPanel(start, end),
-      h('div', { class: 'calendar' }, days),
-    ] : days,
-  };
+  return { nodes: wide.matches ? [h('div', { class: 'calendar' }, days)] : days };
 }
 
 /* ----- month ----- */
@@ -909,7 +878,6 @@ function monthView() {
   const month = planDate.slice(0, 7);
   return {
     nodes: [
-      wide.matches ? selectedPanel(first, last) : null,
       h('div', { class: 'month' },
         L.DAY_NAMES.map((d) => h('div', { class: 'mhead' }, d)),
         weeks.flat().map((date) => monthCell(date, date.startsWith(month)))),
@@ -3359,7 +3327,6 @@ async function start() {
   ensureVisits();
   window.addEventListener('hashchange', () => {
     closeDialogs();
-    selectedVisit = null;
     render();
   });
   // After a click the menu lets go of focus, so no ring shows up at the next key press.
