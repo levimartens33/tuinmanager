@@ -385,3 +385,22 @@ test('the reminder date of an invoice can be set and cleared, the rest stays', a
   assert.equal(push(old, { ...old, paid: today }).reminded, today);
   assert.equal(push(marked, { ...marked, reminded: null }).reminded, null);
 });
+
+test('a voorschot made on the server is taken off the final invoice from another device', async (t) => {
+  const { server, call, token, a, b, sync } = await twoDevices();
+  t.after(() => server.close());
+  const quote = L.newQuote(a.state, { clientId: a.state.clients[0].id, title: 'Terras', today });
+  Object.assign(quote, { lines: [{ id: 'l1', desc: 'Aanleg', qty: '1', unit: 'stuk', price: '1000' }], status: 'accepted', decided: today });
+  a.state.quotes.push(quote);
+  await sync(a);
+  await sync(b);
+  const stale = L.makeQuoteDraft(b.state, quote.id, [], today);
+  const deposit = await call('POST', 'invoices', token, { requestId: 'd1', draft: L.makeDepositDraft(a.state, quote.id, 30, today) });
+  assert.equal(deposit.status, 200, deposit.error);
+  const last = await call('POST', 'invoices', token, { requestId: 'd2', draft: stale });
+  assert.equal(last.status, 200, last.error);
+  await sync(a);
+  const [first, second] = [deposit.id, last.id].map((id) => a.state.invoices.find((i) => i.id === id));
+  assert.equal(first.totalCents + second.totalCents, 121000);
+  assert.equal(a.state.quotes[0].invoiceId, last.id);
+});
