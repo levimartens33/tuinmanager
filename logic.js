@@ -638,6 +638,184 @@ export function makeQuoteDraft(state, quoteId, visitIds, today) {
   };
 }
 
+/* ---------- voorschotten ---------- */
+
+// An offerte can be invoiced in parts: one or more voorschotten and then one final invoice. Only the
+// final one closes the offerte (quote.invoiceId) and takes the werkbonnen. A voorschot invoice carries
+// `deposit` (the percentage), the final one `deducted` (what the voorschotten already charged).
+
+/** The voorschot invoices of an offerte, oldest first. Proef ones stop counting once proefmodus is off. */
+export const depositsOfQuote = (state, quote) => state.invoices.filter(
+  (i) => i.quoteId === quote.id && i.deposit && (!i.proef || state.settings.proef),
+);
+
+export const depositPercent = (state, quote) => milli(depositsOfQuote(state, quote).reduce((t, i) => t + i.deposit, 0));
+
+function depositLine(quote, percent) {
+  const { subtotalCents } = totals(parseLines(quote.lines), quote.vatMode);
+  const what = `offerte ${quote.number}${quote.title ? ` – ${quote.title}` : ''}`;
+  return {
+    desc: `Voorschot ${decStr(percent)}% op ${what} (${euro(subtotalCents)} excl. btw)`,
+    qty: '1', unit: '', price: centsStr(roundHalf((subtotalCents * percent) / 100)),
+  };
+}
+
+function checkPercent(state, quote, percent) {
+  const left = milli(100 - depositPercent(state, quote));
+  if (!(percent > 0)) throw new Error('Vul een percentage in.');
+  if (percent >= left) throw new Error(`Een voorschot moet onder ${decStr(left)}% blijven. Wil je alles aanrekenen, kies dan "Factuur maken".`);
+}
+
+export function makeDepositDraft(state, quoteId, percent, today) {
+  const quote = state.quotes.find((q) => q.id === quoteId);
+  checkPercent(state, quote, percent);
+  return {
+    ...makeDraft(state, quote.clientId, [], today),
+    quoteId,
+    deposit: percent,
+    vatMode: quote.vatMode,
+    lines: [depositLine(quote, percent)],
+  };
+}
+
+/** The btw rule of a voorschot holds for every later invoice of the same offerte. */
+export function lockedVatMode(state, draft) {
+  const quote = draft.quoteId ? state.quotes.find((q) => q.id === draft.quoteId) : null;
+  return (quote && depositsOfQuote(state, quote)[0]?.vatMode) || null;
+}
+
+/**
+ * The amounts of a draft, and the lines the voorschotten take off it. The btw of the final invoice is
+ * the btw on everything minus what was already charged, so all invoices together match to the cent.
+ */
+export function draftTotals(state, draft, lines) {
+  const gross = totals(lines, draft.vatMode);
+  const quote = draft.quoteId && !draft.deposit ? state.quotes.find((q) => q.id === draft.quoteId) : null;
+  const deducted = (quote ? depositsOfQuote(state, quote) : []).map((i) => ({
+    invoiceId: i.id, number: i.number, date: i.date, subtotalCents: i.subtotalCents, vatCents: i.vatCents,
+  }));
+  const off = deducted.map((d) => ({
+    desc: `Al aangerekend: voorschot op factuur ${d.number} van ${fmtDate(d.date)}`,
+    qty: 1, unit: '', priceCents: -d.subtotalCents, amountCents: -d.subtotalCents,
+  }));
+  const subtotalCents = gross.subtotalCents - deducted.reduce((t, d) => t + d.subtotalCents, 0);
+  const vatCents = gross.vatCents - deducted.reduce((t, d) => t + d.vatCents, 0);
+  return { gross, deducted, off, rate: gross.rate, subtotalCents, vatCents, totalCents: subtotalCents + vatCents };
+}
+
+/* ---------- offerte against werkbonnen ---------- */
+
+const HOUR_UNIT = /^(u|uur|uren|h|hr|manuur|manuren|werkuur|werkuren)\.?$/i;
+const isHourLine = (l) => HOUR_UNIT.test(String(l.unit).trim());
+const materialKey = (name, unit) => JSON.stringify([String(name).trim().toLowerCase(), String(unit).trim().toLowerCase()]);
+const sumQty = (lines) => milli(lines.reduce((t, l) => t + (parseDecimal(l.qty) > 0 ? parseDecimal(l.qty) : 0), 0));
+
+/**
+ * For a draft from an offerte: the hours and materials the offerte foresaw, what the werkbonnen on the
+ * draft registered, and what the draft charges now. Werkbon time is clock time: two people working
+ * together count once, `team` says how many werkbonnen had more than one.
+ */
+export function compareQuote(state, draft) {
+  const quote = state.quotes.find((q) => q.id === draft.quoteId);
+  if (!quote || draft.deposit) return null;
+  const visits = draft.visitIds.map((id) => state.visits.find((v) => v.id === id)).filter(Boolean);
+  if (!visits.length) return null;
+  const rows = [];
+  const offered = quote.lines.filter(isFilled);
+
+  const worked = milli(visits.reduce((t, v) => t + v.minutes, 0) / 60);
+  const hourLines = offered.filter(isHourLine);
+  if (worked || hourLines.length) {
+    rows.push({
+      key: 'hours', name: 'Werkuren', unit: 'uur',
+      offered: hourLines.length ? sumQty(hourLines) : null,
+      worked,
+      charged: sumQty(draft.lines.filter(isHourLine)),
+      prices: new Set(hourLines.map((l) => parseCents(l.price))).size,
+    });
+  }
+
+  const materials = new Map();
+  for (const v of visits) {
+    for (const m of v.materials) {
+      const key = materialKey(m.name, m.unit);
+      const row = materials.get(key) || { key, name: m.name, unit: m.unit, worked: 0, priceCents: m.priceCents };
+      row.worked = milli(row.worked + m.qty);
+      materials.set(key, row);
+    }
+  }
+  const lineKey = (l) => materialKey(l.desc.replace(/^Meerwerk: /, ''), l.unit);
+  for (const l of offered) {
+    const key = lineKey(l);
+    // Only a material from the list can be recognised in the offerte without a werkbon.
+    if (!materials.has(key) && !isHourLine(l) && state.settings.materials.some((m) => materialKey(m.name, m.unit) === key)) {
+      materials.set(key, { key, name: l.desc.trim(), unit: l.unit.trim(), worked: 0, priceCents: parseCents(l.price) });
+    }
+  }
+  for (const row of materials.values()) {
+    const mine = offered.filter((l) => lineKey(l) === row.key);
+    rows.push({
+      ...row,
+      offered: mine.length ? sumQty(mine) : null,
+      charged: sumQty(draft.lines.filter((l) => lineKey(l) === row.key)),
+      prices: new Set(mine.map((l) => parseCents(l.price))).size,
+    });
+  }
+
+  return {
+    quote,
+    rows,
+    team: visits.filter((v) => (v.staff?.length || 0) > 1).length,
+    untimed: visits.filter((v) => !v.minutes).length,
+    open: visitsOfQuote(state, quote).filter((v) => v.status === 'open').length,
+  };
+}
+
+/** A row can be put on the invoice when it is clear at which price. */
+export const canTakeWorked = (row) => row.worked > 0 && row.charged !== row.worked
+  && (row.offered === null ? row.key !== 'hours' : row.prices === 1);
+
+/**
+ * Makes the draft charge what the werkbonnen registered. Extra work goes on a line of its own, so the
+ * client sees what came on top of the offerte; less work lowers the lines that are there.
+ */
+export function takeWorked(state, draft, row) {
+  const match = (l) => (row.key === 'hours' ? isHourLine(l) : materialKey(l.desc.replace(/^Meerwerk: /, ''), l.unit) === row.key);
+  const mine = draft.lines.filter(match);
+  let diff = milli(row.worked - sumQty(mine));
+  const extra = mine.find((l) => l.extra);
+  if (diff > 0) {
+    if (extra) extra.qty = decStr(sumQty([extra]) + diff);
+    else {
+      const price = mine[0]?.price ?? centsStr(row.key === 'hours' ? clientRate(state, draft.clientId) : row.priceCents);
+      const name = row.key === 'hours' ? 'Meerwerk: werkuren' : mine.length ? `Meerwerk: ${row.name}` : row.name;
+      draft.lines.push({ id: newId('l'), desc: name, qty: decStr(diff), unit: mine[0]?.unit ?? row.unit, price, extra: true });
+    }
+    return;
+  }
+  // The extra line goes first, then the last lines of the offerte.
+  for (const l of [...mine].sort((a, b) => Boolean(a.extra) - Boolean(b.extra)).reverse()) {
+    const qty = sumQty([l]);
+    const off = Math.min(qty, -diff);
+    l.qty = decStr(qty - off);
+    diff = milli(diff + off);
+    if (l.qty === '0') draft.lines.splice(draft.lines.indexOf(l), 1);
+    if (!diff) return;
+  }
+}
+
+/** How much more the draft charges than the offerte, excl. btw; 0 when it does not. */
+export function aboveQuote(state, draft) {
+  const quote = state.quotes.find((q) => q.id === draft.quoteId);
+  if (!quote || draft.deposit) return 0;
+  const sum = (lines) => lines.reduce((t, l) => {
+    const qty = parseDecimal(l.qty);
+    const price = parseCents(l.price);
+    return Number.isNaN(qty) || Number.isNaN(price) ? t : t + lineAmount(qty, price);
+  }, 0);
+  return Math.max(0, sum(draft.lines) - sum(quote.lines));
+}
+
 export function parseLines(draftLines) {
   return draftLines
     .filter((l) => l.desc.trim() || String(l.price).trim())
@@ -664,8 +842,20 @@ export function finaliseInvoice(state, draft) {
   if (!client) throw new Error('Kies een klant.');
   if (!isDate(draft.date)) throw new Error('Kies een factuurdatum.');
   if (!isDate(draft.dueDate) || draft.dueDate < draft.date) throw new Error('De vervaldag kan niet voor de factuurdatum liggen.');
-  const lines = parseLines(draft.lines);
+  const quote = draft.quoteId ? state.quotes.find((q) => q.id === draft.quoteId) : null;
+  if (draft.quoteId && (!quote || quote.clientId !== client.id || !isQuoteBillable(state, quote))) {
+    throw new Error('De offerte van dit concept is niet meer beschikbaar. Verwijder het concept en begin opnieuw.');
+  }
+  // A voorschot always follows the offerte as it is now.
+  if (draft.deposit) checkPercent(state, quote, draft.deposit);
+  const lines = parseLines(draft.deposit ? [depositLine(quote, draft.deposit)] : draft.lines);
   if (!lines.length) throw new Error('Voeg minstens één lijn toe.');
+  const locked = lockedVatMode(state, draft);
+  if (locked && draft.vatMode !== locked) throw new Error('Kies dezelfde btw als op de voorschotfactuur.');
+  const sums = draftTotals(state, draft, lines);
+  if (sums.deducted.length && sums.subtotalCents < 0) {
+    throw new Error('Het voorschot is hoger dan dit bedrag. Daarvoor is een creditnota nodig, en die kan deze app nog niet maken.');
+  }
   if (draft.vatMode === 'reverse' && !client.vat.trim()) throw new Error('Btw verlegd kan enkel als de klant een btw-nummer heeft.');
   const gone = 'Een werkbon in dit concept is niet meer beschikbaar. Verwijder het concept en begin opnieuw.';
   let visits = draft.visitIds.map((id) => state.visits.find((v) => v.id === id));
@@ -687,10 +877,6 @@ export function finaliseInvoice(state, draft) {
     }
     billed = [...draftQuantities(draft).values()];
     visits = visits.filter((v) => billed.some((b) => b.visitId === v.id));
-  }
-  const quote = draft.quoteId ? state.quotes.find((q) => q.id === draft.quoteId) : null;
-  if (draft.quoteId && (!quote || quote.clientId !== client.id || !isQuoteBillable(state, quote))) {
-    throw new Error('De offerte van dit concept is niet meer beschikbaar. Verwijder het concept en begin opnieuw.');
   }
   const year = Number(draft.date.slice(0, 4));
   if (!proef) {
@@ -723,9 +909,14 @@ export function finaliseInvoice(state, draft) {
       id: client.id, name: client.name, contact: client.contact, street: client.street,
       zip: client.zip, city: client.city, vat: client.vat,
     },
-    lines,
+    lines: [...lines, ...sums.off],
     vatMode: draft.vatMode,
-    ...totals(lines, draft.vatMode),
+    rate: sums.rate,
+    subtotalCents: sums.subtotalCents,
+    vatCents: sums.vatCents,
+    totalCents: sums.totalCents,
+    ...(draft.deposit ? { deposit: draft.deposit } : {}),
+    ...(sums.deducted.length ? { deducted: sums.deducted } : {}),
     footer: settings.footer,
     visitIds: visits.map((v) => v.id),
     ...(billed ? { billed } : {}),
@@ -734,11 +925,13 @@ export function finaliseInvoice(state, draft) {
   };
   // Nothing to collect, so it never shows up as unpaid.
   if (!invoice.totalCents) invoice.paid = invoice.date;
-  if (quote) quote.invoiceId = invoice.id;
+  // A voorschot leaves the offerte and its werkbonnen open for the final invoice.
+  const closes = quote && !draft.deposit;
+  if (closes) quote.invoiceId = invoice.id;
   if (proef) settings.proefNext = seq + 1;
   else settings.counters[year] = seq + 1;
   // Linked werkbonnen not done yet fall under this price too, so they are never charged afterwards.
-  const linked = quote ? state.visits.filter((v) => v.status !== 'deleted' && v.quoteId === quote.id
+  const linked = closes ? state.visits.filter((v) => v.status !== 'deleted' && v.quoteId === quote.id
     && !visitInvoices(state, v).length && !visits.includes(v)) : [];
   state.invoices.push(invoice);
   for (const v of [...visits, ...linked]) {
