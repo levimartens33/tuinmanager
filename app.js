@@ -1147,7 +1147,6 @@ const CLIENT_FIELDS = [
 
 function clientDialog(client) {
   const inputs = Object.fromEntries(CLIENT_FIELDS.map(([key, , attrs]) => [key, input(client?.[key], attrs)]));
-  const notes = textarea(client?.notes);
   const priceInput = (own, standard) => decimalInput(own != null ? L.centsStr(own) : '', { placeholder: L.centsStr(standard) });
   const rate = priceInput(client?.rateCents, state.settings.rateCents);
   const materials = L.pricedMaterials(state).map((m) => [m, priceInput(client?.materialPrices?.[m.id], m.priceCents)]);
@@ -1160,14 +1159,13 @@ function clientDialog(client) {
   };
   const main = ['name', 'phone', 'street', 'zip', 'city'];
   const fieldsFor = (keys) => keys.map((key) => field(CLIENT_FIELDS.find(([k]) => k === key)[1], inputs[key]));
-  const hasMore = Boolean(client && (client.contact || client.email || client.vat || client.notes || client.rateCents != null
+  const hasMore = Boolean(client && (client.contact || client.email || client.vat || client.rateCents != null
     || Object.keys(client.materialPrices || {}).length));
   dialog(client ? 'Klant bewerken' : 'Nieuwe klant', h('div', { class: 'stack' },
     fieldsFor(main),
     h('details', { class: 'more-fields', open: hasMore }, h('summary', null, 'Meer gegevens'),
       h('div', { class: 'stack' },
         fieldsFor(['contact', 'email', 'vat']),
-        field('Notities (hond, poortcode, sleutel)', notes),
         h('h3', null, 'Tarieven voor deze klant'),
         muted('Excl. btw. Leeg = de standaardprijs uit Instellingen.'),
         field('Uurtarief (€)', rate),
@@ -1175,7 +1173,6 @@ function clientDialog(client) {
     {
       label: 'Bewaren', cls: 'btn primary', run() {
         const data = Object.fromEntries(CLIENT_FIELDS.map(([key]) => [key, inputs[key].value.trim()]));
-        data.notes = notes.value.trim();
         if (!data.name) throw invalid(inputs.name, 'Vul een naam in.');
         data.rateCents = readPrice(rate, 'Uurtarief');
         // Prices of materials no longer in the catalogue are kept.
@@ -1187,7 +1184,7 @@ function clientDialog(client) {
         }
         if (client) update(() => Object.assign(client, data));
         else {
-          const created = { id: L.newId('c'), archived: false, ...data };
+          const created = { id: L.newId('c'), archived: false, notes: '', ...data };
           state.clients.push(created);
           state.settings.welcomed = true;
           persist();
@@ -1371,7 +1368,7 @@ function viewClient(id) {
           client.phone ? h('a', { class: 'btn', href: telHref(client.phone) }, 'Bellen') : null,
           where ? routeLink(where) : null,
           btn('Bewerken', () => clientDialog(client)))),
-      client.notes ? h('div', { class: 'note pre' }, client.notes) : null,
+      notesCard({ item: client, key: 'notes', save: persist, placeholder: 'Hond, poortcode, sleutel…' }),
       billable.length ? card(
         h('div', { class: 'between total' }, h('span', null, 'Nog te factureren'), h('span', null, `${L.euro(billableSum)} excl.`)),
         h('span', { class: 'muted' }, countText(billable.length)),
@@ -1835,6 +1832,44 @@ function closeDialog(v) {
   ]);
 }
 
+/**
+ * Internal notes, the same on a werkbon and a client. The notes are the lines of `item[key]`, so
+ * older text, back-ups and synced devices keep working.
+ */
+function notesCard({ item, key, save, locked = false, placeholder = 'Nieuwe notitie' }) {
+  const notes = (item[key] || '').split('\n').map((x) => x.trim()).filter(Boolean);
+  const setNotes = (list) => { item[key] = list.join('\n'); save(); render(); };
+  // What is typed but not yet added is kept, so a redraw or closing the app does not lose it.
+  const newNote = input(item.noteDraft || '', { 'aria-label': 'Nieuwe notitie', placeholder, oninput: (e) => { item.noteDraft = e.target.value; save(); } });
+  const addNote = () => {
+    const text = newNote.value.trim();
+    if (!text) return;
+    delete item.noteDraft;
+    setNotes([...notes, text]);
+  };
+  newNote.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addNote(); } });
+  const editNote = (i) => {
+    const text = input(notes[i]);
+    dialog('Notitie bewerken', field('Notitie', text), [
+      {
+        label: 'Bewaren', cls: 'btn primary', run() {
+          if (!text.value.trim()) throw invalid(text, 'Vul de notitie in, of verwijder ze met het kruisje.');
+          setNotes(notes.map((x, n) => (n === i ? text.value.trim() : x)));
+        },
+      },
+      { label: 'Annuleren' },
+    ]);
+  };
+  return card(
+    h('h2', null, 'Notities (intern)'),
+    notes.map((text, i) => h('div', { class: 'item note-line' },
+      h('span', { class: 'grow' }, text),
+      locked ? null : btn('✎', () => editNote(i), 'btn step', { 'aria-label': `Notitie bewerken: ${text}` }),
+      locked ? null : btn('×', () => confirmDialog('Notitie verwijderen?', text, 'Verwijderen', () => setNotes(notes.filter((x, n) => n !== i)), true), 'btn step', { 'aria-label': `Notitie verwijderen: ${text}` }))),
+    locked && !notes.length ? muted('Geen notities.') : null,
+    locked ? null : h('div', { class: 'item' }, newNote, btn('Toevoegen', addNote)));
+}
+
 function viewWorkOrder(id) {
   const v = visitById(id);
   if (!v || v.status === 'deleted') return notFound('planning');
@@ -1956,38 +1991,7 @@ function viewWorkOrder(id) {
       render();
     }));
 
-  // Notes are the lines of `remarks`, so older text, back-ups and synced devices keep working.
-  const notes = v.remarks.split('\n').map((x) => x.trim()).filter(Boolean);
-  const setNotes = (list) => change(() => { v.remarks = list.join('\n'); });
-  // What is typed but not yet added is kept with the werkbon, so a redraw or closing the app does not lose it.
-  const newNote = input(v.noteDraft || '', { 'aria-label': 'Nieuwe notitie', placeholder: 'Nieuwe notitie', oninput: (e) => { v.noteDraft = e.target.value; touch(); } });
-  const addNote = () => {
-    const text = newNote.value.trim();
-    if (!text) return;
-    delete v.noteDraft;
-    setNotes([...notes, text]);
-  };
-  newNote.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addNote(); } });
-  const editNote = (i) => {
-    const text = input(notes[i]);
-    dialog('Notitie bewerken', field('Notitie', text), [
-      {
-        label: 'Bewaren', cls: 'btn primary', run() {
-          if (!text.value.trim()) throw invalid(text, 'Vul de notitie in, of verwijder ze met het kruisje.');
-          setNotes(notes.map((x, n) => (n === i ? text.value.trim() : x)));
-        },
-      },
-      { label: 'Annuleren' },
-    ]);
-  };
-  const noteList = card(
-    h('h2', null, 'Notities (intern)'),
-    notes.map((text, i) => h('div', { class: 'item note-line' },
-      h('span', { class: 'grow' }, text),
-      locked ? null : btn('✎', () => editNote(i), 'btn step', { 'aria-label': `Notitie bewerken: ${text}` }),
-      locked ? null : btn('×', () => confirmDialog('Notitie verwijderen?', text, 'Verwijderen', () => setNotes(notes.filter((x, n) => n !== i)), true), 'btn step', { 'aria-label': `Notitie verwijderen: ${text}` }))),
-    locked && !notes.length ? muted('Geen notities.') : null,
-    locked ? null : h('div', { class: 'item' }, newNote, btn('Toevoegen', addNote)));
+  const noteList = notesCard({ item: v, key: 'remarks', save: touch, locked });
 
   const sum = L.totals(L.visitParts(state, v), state.settings.vatMode);
   const invoices = L.visitInvoices(state, v);
