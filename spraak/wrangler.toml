@@ -1,0 +1,11 @@
+name = "tuinmanager-proef"
+main = "worker.js"
+compatibility_date = "2026-09-01"
+
+[[durable_objects.bindings]]
+name = "PROEF"
+class_name = "Proef"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Proef"]

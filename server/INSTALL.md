@@ -96,3 +96,34 @@ Een release maken, op de computer met de private sleutel:
 
 Nakijken: `journalctl -u tuinplanner-bijwerken`. De databank wordt bij een mislukte update niet automatisch
 teruggezet; dat doe je zo nodig met de kopie (zie Terugzetten).
+
+## Spraakkoppeling met Claude (optioneel, nog niet op een echte NAS geprobeerd)
+
+`server/spraak.mjs` laat Claude de planning lezen en werkbonnen noteren, niet factureren of verwijderen. Het is een
+apart proces op `127.0.0.1:8788` dat dezelfde databank gebruikt, met dezelfde samenvoegregels als een toestel.
+Aanmelden gaat met de gebruiker van de app (OAuth); enkel Claude mag die aanmelding ontvangen.
+
+**Eerst beslissen.** Dit onderdeel moet vanaf het publieke internet bereikbaar zijn (Claude verbindt vanuit de
+cloud van Anthropic), en klantnamen, adressen, planning en uren gaan naar Claude. Zet enkel poort 8788 open,
+nooit 8787.
+
+Claude aanvaardt enkel https op poort 443. Op de machine van de app is die poort al in gebruik door
+`tailscale serve`; Funnel daarop zou ook de app publiek maken. Mogelijkheden, geen van beide geprobeerd:
+
+- een tweede, aparte Tailscale-instantie (eigen naam) met `tailscale funnel --bg 8788`;
+- een Cloudflare-tunnel met een eigen domeinnaam, enkel naar poort 8788.
+
+Daarna:
+
+    install -d -m 755 /etc/tuinplanner
+    echo 'PUBLIC_URL=https://<publiek-adres>' > /etc/tuinplanner/spraak.conf
+    cp /opt/tuinplanner/server/tuinplanner-spraak.service /etc/systemd/system/
+    systemctl daemon-reload
+    systemctl enable --now tuinplanner-spraak.service
+
+In Claude: Connectors, "Add custom connector", `https://<publiek-adres>/mcp`. Claude toont dan de aanmeldpagina.
+
+    node server/admin.mjs stem                  # wie is gekoppeld
+    node server/admin.mjs stem-intrekken <nr>
+
+Een nieuw wachtwoord voor een gebruiker meldt ook zijn spraakkoppeling af.

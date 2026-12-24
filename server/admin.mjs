@@ -1,4 +1,4 @@
-// Beheer: node server/admin.mjs gebruiker <naam> | toestellen | intrekken <nr> | backup <map>
+// Beheer: node server/admin.mjs gebruiker <naam> | toestellen | intrekken <nr> | stem | stem-intrekken <nr> | backup <map>
 import { createInterface } from 'node:readline/promises';
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -20,6 +20,11 @@ if (command === 'gebruiker' && arg) {
 } else if (command === 'intrekken' && arg) {
   const { changes } = db.prepare('DELETE FROM devices WHERE id = ?').run(Number(arg));
   console.log(changes ? 'Toestel afgemeld.' : 'Geen toestel met dat nummer.');
+} else if (command === 'stem') {
+  console.table(db.prepare('SELECT id, user, created, seen FROM voice_grants').all());
+} else if (command === 'stem-intrekken' && arg) {
+  const { changes } = db.prepare('DELETE FROM voice_grants WHERE id = ?').run(Number(arg));
+  console.log(changes ? 'Spraakkoppeling afgemeld.' : 'Geen koppeling met dat nummer.');
 } else if (command === 'backup' && arg) {
   mkdirSync(arg, { recursive: true, mode: 0o700 });
   const file = join(arg, `tuinplanner-${new Date().toISOString().slice(0, 10)}.db`);
@@ -38,6 +43,6 @@ if (command === 'gebruiker' && arg) {
   }
   console.log(file);
 } else {
-  console.log('Gebruik: node server/admin.mjs gebruiker <naam> | toestellen | intrekken <nr> | backup <map>');
+  console.log('Gebruik: node server/admin.mjs gebruiker <naam> | toestellen | intrekken <nr> | stem | stem-intrekken <nr> | backup <map>');
   process.exitCode = 1;
 }
