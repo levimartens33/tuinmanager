@@ -1802,7 +1802,7 @@ function viewWorkOrder(id) {
         !covering && open.length ? btn('Afsluiten', () => closeDialog(v)) : null,
         // Once something is invoiced the werkbon stays as it is.
         // The day of the work stays filled in, so finishing again does not move it to today.
-        invoices.length ? null : btn('Werkbon heropenen', () => update(() => { v.status = 'open'; v.invoiceId = null; v.workDate = v.date; })),
+        invoices.length ? null : btn('Toch niet uitgevoerd', () => update(() => { v.status = 'open'; v.invoiceId = null; v.workDate = v.date; })),
         wipeSignature(signature),
         unlink,
         invoices.length ? null : btn('Werkbon verwijderen', () => removeVisit(v, () => go(bonFrom)), 'btn danger'),
