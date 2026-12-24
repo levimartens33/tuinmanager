@@ -12,7 +12,12 @@ Op een breed scherm (vanaf 900 px) krijg je een desktopweergave; telefoon en com
 
 ## Menu op de gsm
 
-Planning, Klanten, Opvolging en **Meer** (Personeel, Materiaal, Instellingen). Op een breed scherm staan ze allemaal links.
+Planning, Klanten, Opvolging en **Meer** (Personeel, Materiaal, Instellingen, je bedrijfsnaam). Op een breed scherm staan ze allemaal links.
+
+## Bedrijfsgegevens
+
+- Een nieuwe gebruiker vult eerst naam, adres, btw-nummer en IBAN in. Wie al klanten, offertes of facturen heeft, wordt nooit tegengehouden.
+- Aanpassen en een logo kiezen doe je via je bedrijfsnaam: onderaan links, op de gsm onder Meer.
 
 ## Personeel
 
