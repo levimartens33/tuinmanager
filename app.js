@@ -1579,6 +1579,8 @@ function finishVisit(v, workDate) {
   update(() => {
     v.status = 'done';
     v.touched = true;
+    // Kept so that removing the date puts the werkbon back where it was planned.
+    v.plannedDate = v.date;
     v.date = workDate;
     delete v.workDate;
     // Remember the checklist for the next visits of this task.
@@ -1736,7 +1738,6 @@ function viewWorkOrder(id) {
     }));
 
   const remarks = textarea(v.remarks, { disabled: locked, oninput: (e) => { v.remarks = e.target.value; touch(); } });
-  const workDate = input(v.workDate || today, { type: 'date', onchange: (e) => { v.workDate = e.target.value; touch(); } });
 
   const sum = L.totals(L.visitParts(state, v), state.settings.vatMode);
   const invoices = L.visitInvoices(state, v);
@@ -1755,6 +1756,28 @@ function viewWorkOrder(id) {
     h('div', { class: 'between total' }, h('span', null, 'Excl. btw'), h('span', null, L.euro(L.partsAmount(open))))) : null;
   const signature = { valid: L.visitSignature(v), stored: v.signature, sign: () => signVisitDialog(v), remove: () => { delete v.signature; } };
   const unlink = covering ? btn('Loskoppelen van offerte', () => update(() => L.linkQuote(state, v, null))) : null;
+  // The date is what says the work is done: filled in is uitgevoerd, removed is not.
+  const setDone = (date) => {
+    if (!date) {
+      if (locked) update(() => { v.status = 'open'; v.invoiceId = null; v.date = v.plannedDate || v.date; v.touched = true; delete v.plannedDate; delete v.workDate; });
+    } else if (!L.isDate(date) || date > today) {
+      toast('Kies vandaag of een dag in het verleden.');
+      render();
+    } else if (!locked) finishVisit(v, date);
+    else if (date !== v.date) update(() => { v.date = date; v.touched = true; });
+  };
+  const doneOn = input(locked ? v.date : '', { type: 'date', max: today, disabled: invoices.length > 0 });
+  // A typed date passes through half-filled values, so it counts when you leave the field or press Enter.
+  let typing = false;
+  const typed = () => { if (typing) { typing = false; setDone(doneOn.value); } };
+  doneOn.addEventListener('pointerdown', () => { typing = false; });
+  doneOn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); typed(); } else if (e.key !== 'Tab') typing = true; });
+  doneOn.addEventListener('change', () => { if (!typing) setDone(doneOn.value); });
+  doneOn.addEventListener('blur', typed);
+  const doneDate = h('div', { class: 'act' },
+    field('Uitgevoerd op', doneOn, locked ? (invoices.length ? 'Ligt vast: dit werk staat op een factuur.' : null) : `Gepland op ${L.fmtDayYear(v.date)}.`),
+    locked ? (invoices.length ? null : btn('Datum wissen', () => setDone('')))
+      : btn('Vandaag uitgevoerd', () => setDone(today), 'btn primary big-action'));
   // A released proef invoice can still be looked up.
   const released = !invoices.length && state.invoices.find((i) => i.id === v.invoiceId);
   return {
@@ -1780,14 +1803,14 @@ function viewWorkOrder(id) {
       time, crew, checks, materials,
       ], [
       card(h('h2', null, "Foto's"), photoBlock('before', 'Voor'), photoBlock('after', 'Na')),
-      card(field('Opmerkingen', remarks), locked ? null : field('Uitgevoerd op', workDate, `Gepland op ${L.fmtDayYear(v.date)}.`)),
+      card(field('Opmerkingen', remarks)),
       summary,
       rest,
       locked ? signatureCard(signature)
         : v.signature ? h('div', { class: 'note warn' }, `${v.signature.name} tekende deze werkbon op ${L.fmtDate(v.signature.date)}. Wijzig je iets aan het werk, dan telt die handtekening niet meer.`) : null,
       locked && !open.length ? h('div', { class: 'note' }, 'Afgesloten: alles staat op een factuur.') : null,
+      doneDate,
       !locked ? actionBlock([
-        btn('Werkbon is uitgevoerd', () => finishVisit(v, workDate.value), 'btn primary big-action'),
         btn('Planning wijzigen', () => jobDialog({ visit: v })),
       ], [
         unlink,
@@ -1801,8 +1824,6 @@ function viewWorkOrder(id) {
       ], [
         !covering && open.length ? btn('Afsluiten', () => closeDialog(v)) : null,
         // Once something is invoiced the werkbon stays as it is.
-        // The day of the work stays filled in, so finishing again does not move it to today.
-        invoices.length ? null : btn('Toch niet uitgevoerd', () => update(() => { v.status = 'open'; v.invoiceId = null; v.workDate = v.date; })),
         wipeSignature(signature),
         unlink,
         invoices.length ? null : btn('Werkbon verwijderen', () => removeVisit(v, () => go(bonFrom)), 'btn danger'),
