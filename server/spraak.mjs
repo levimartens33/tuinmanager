@@ -14,6 +14,10 @@ const REDIRECTS = ['https://claude.ai/api/mcp/auth_callback'];
 const ACCESS_SECONDS = 3600;
 const REFRESH_MS = 180 * 86400000;
 const CODE_MS = 5 * 60000;
+// Foute pogingen per kwartier: per naam, en in totaal zodat wisselen van naam niet helpt.
+const WINDOW_MS = 15 * 60000;
+const MAX_PER_NAME = 5;
+const MAX_TOTAL = 30;
 
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 const secret = () => randomBytes(32).toString('base64url');
@@ -47,6 +51,7 @@ function loginPage(params, message = '') {
 <h1>Tuinmanager koppelen</h1>
 <p><b>${esc(new URL(params.get('redirect_uri')).host)}</b> mag dan de planning lezen, klanten zoeken en werkbonnen noteren. Facturen maken en verwijderen kan het niet.</p>
 <p>Klantnamen, adressen, planning en uren worden daarbij naar Claude gestuurd.</p>
+<p>Meld je enkel aan als je deze koppeling net zelf in Claude gestart hebt, niet via een link die iemand je stuurde.</p>
 ${message ? `<p role="alert"><b>${esc(message)}</b></p>` : ''}
 <form method="post" action="/oauth/authorize">${hidden}
 <label>Naam<input name="name" autocomplete="username" required></label>
@@ -58,7 +63,7 @@ export function createSpraak(db, { publicUrl }) {
   const issuer = new URL(publicUrl).origin;
   const resource = `${issuer}/mcp`;
   const codes = new Map();
-  const failures = new Map();
+  let failures = [];
   const store = syncStore(db);
   let queue = Promise.resolve();
 
@@ -75,7 +80,7 @@ export function createSpraak(db, { publicUrl }) {
     let data;
     try { data = JSON.parse(body); } catch { return oauthError('invalid_client_metadata'); }
     const redirects = data?.redirect_uris;
-    if (!Array.isArray(redirects) || !redirects.length || !redirects.every((u) => REDIRECTS.includes(u))) return oauthError('invalid_redirect_uri');
+    if (!Array.isArray(redirects) || !redirects.length || redirects.length > 3 || !redirects.every((u) => REDIRECTS.includes(u))) return oauthError('invalid_redirect_uri');
     // Registreren mag iedereen; wat nooit aangemeld werd, wordt opgeruimd.
     db.prepare('DELETE FROM voice_clients WHERE id NOT IN (SELECT client FROM voice_grants) AND (created < ? OR id IN (SELECT id FROM voice_clients ORDER BY created DESC LIMIT -1 OFFSET 200))')
       .run(Date.now() - 86400000);
@@ -94,14 +99,15 @@ export function createSpraak(db, { publicUrl }) {
     if (!checkRequest(params)) return html(400, '<!doctype html><p>Deze koppelaanvraag klopt niet. Verwijder de koppeling in Claude en voeg ze opnieuw toe.</p>');
     if (!post) return html(200, loginPage(params));
     const name = String(params.get('name') ?? '').slice(0, 80);
-    const f = failures.get(name);
-    if (f && f.count >= 5 && Date.now() - f.at < 15 * 60000) return html(429, loginPage(params, 'Te veel pogingen. Wacht een kwartier.'));
+    failures = failures.filter((f) => Date.now() - f.at < WINDOW_MS);
+    if (failures.length >= MAX_TOTAL || failures.filter((f) => f.name === name).length >= MAX_PER_NAME) {
+      return html(429, loginPage(params, 'Te veel pogingen. Wacht een kwartier.'));
+    }
     if (!checkPassword(db, name, params.get('password'))) {
-      if (failures.size > 1000) failures.clear();
-      failures.set(name, { count: f && Date.now() - f.at < 15 * 60000 ? f.count + 1 : 1, at: Date.now() });
+      failures.push({ name, at: Date.now() });
       return html(401, loginPage(params, 'Naam of wachtwoord klopt niet.'));
     }
-    failures.delete(name);
+    failures = failures.filter((f) => f.name !== name);
     for (const [key, value] of codes) if (value.until < Date.now()) codes.delete(key);
     const code = secret();
     codes.set(sha(code), { user: name, client: params.get('client_id'), redirect: params.get('redirect_uri'), challenge: params.get('code_challenge'), until: Date.now() + CODE_MS });
@@ -176,7 +182,7 @@ export function createSpraak(db, { publicUrl }) {
     return json(404, { error: 'not_found' });
   }
 
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     const send = ({ status, headers, body }) => {
       res.writeHead(status, { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'cache-control': 'no-store', ...headers });
       res.end(body);
@@ -195,6 +201,11 @@ export function createSpraak(db, { publicUrl }) {
       send(json(500, { error: 'Fout op de server.' }));
     }
   });
+  // Publiek bereikbaar: trage of talloze verbindingen mogen niet blijven hangen.
+  server.headersTimeout = 10000;
+  server.requestTimeout = 15000;
+  server.maxConnections = 100;
+  return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

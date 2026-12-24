@@ -2,6 +2,9 @@
 // gewijzigde toestand. Geen facturen, niets verwijderen: daar bestaat hier geen functie voor.
 import * as L from '../logic.js';
 
+// Verder vooruit plannen zou duizenden werkbonnen aanmaken, bv. bij een verkeerd verstaan jaartal.
+const MAX_AHEAD_DAYS = 366;
+
 const clean = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
   .replace(/\(voorbeeld\)|\bfam(ilie)?\b\.?|\bmevrouw\b|\bmeneer\b/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
 
@@ -46,7 +49,7 @@ function visitLine(state, v) {
 }
 
 export function planning(state, today, { datum = today, dagen = 1 } = {}) {
-  if (!L.isDate(datum)) return { fout: 'Geef de datum als JJJJ-MM-DD.' };
+  if (!L.isDate(datum) || datum > L.addDays(today, MAX_AHEAD_DAYS)) return { fout: 'Geef een datum als JJJJ-MM-DD, hoogstens een jaar vooruit.' };
   L.generateVisits(state, today, L.addDays(datum, 31));
   const to = L.addDays(datum, Math.min(Math.max(Math.trunc(dagen) || 1, 1), 14) - 1);
   return {
@@ -205,7 +208,7 @@ export async function prepare(state, today, input) {
   if (volgende) {
     const { datum, omschrijving, uren: planned = 1 } = volgende;
     const asked = questions.length;
-    if (!L.isDate(datum) || datum < today) questions.push('Op welke dag moet de volgende werkbon?');
+    if (!L.isDate(datum) || datum < today || datum > L.addDays(today, MAX_AHEAD_DAYS)) questions.push('Op welke dag moet de volgende werkbon?');
     if (!String(omschrijving ?? '').trim()) questions.push('Wat moet er dan gebeuren?');
     if (!(planned > 0 && planned <= 24)) questions.push('Hoeveel uren schat je voor de volgende keer?');
     const people = matchStaff(state, volgende.wie, questions);
