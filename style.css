@@ -87,7 +87,6 @@ main > .btn:not(.primary), .col > .btn:not(.primary), .stack > .btn:not(.primary
 
 .row { display: flex; gap: 8px; flex-wrap: wrap; }
 .row > * { flex: 1; }
-.row.end { align-items: flex-end; }
 .between { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .between > span:last-child:not(:first-child) { white-space: nowrap; }
 .item { display: flex; align-items: center; gap: 8px; }
@@ -113,7 +112,6 @@ dialog .item input.qty { width: 80px; flex: none; text-align: center; }
 .load { font-size: 15px; font-weight: 600; color: var(--muted); }
 .load.full { color: var(--warn); }
 .chip { min-height: 48px; text-align: left; padding: 8px 0; border: 0; border-bottom: 1px solid var(--line); background: none; font-size: 15px; overflow-wrap: anywhere; }
-.chip.on { background: var(--tint); padding-inline: 8px; }
 .chip.tick { display: flex; align-items: center; gap: 12px; }
 .chip.tick::before { content: ""; flex: none; width: 24px; height: 24px; border: 2px solid var(--line-2); border-radius: var(--radius); display: flex; align-items: center; justify-content: center; }
 /* .grow stacks its content; a tick stays beside its text. */
@@ -121,8 +119,7 @@ dialog .item input.qty { width: 80px; flex: none; text-align: center; }
 .chip.tick.on { background: none; padding-inline: 0; }
 .chip.tick.on::before { content: "✓" / ""; background: var(--green); border-color: var(--green); color: #fff; font-weight: 700; }
 .chip:disabled { opacity: 1; cursor: default; }
-.move { display: flex; flex-direction: column; gap: 8px; padding-bottom: 6px; }
-.days { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+a.chip { display: flex; align-items: center; color: inherit; text-decoration: none; }
 .months { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .toggle { min-height: 44px; border-radius: var(--radius); font-size: 15px; font-weight: 600; border: 0; background: var(--soft); }
 .toggle[aria-pressed="true"] { background: var(--green); color: #fff; }
@@ -287,7 +284,6 @@ dialog .status-chip[aria-pressed="true"], .card .status-chip[aria-pressed="true"
 .flow, .switch { border-bottom: 0; }
 .switch { gap: 6px; }
 #main .plan-nav .btn { padding: 4px 8px; min-width: 44px; }
-#main .btn.small { padding: 0; min-width: 0; }
 .period { padding: 0 6px; white-space: nowrap; font-size: 15px; }
 
 a.card, .visit, .line, .chip:not(.tick):not(:disabled) { position: relative; padding-right: 28px; }
@@ -297,7 +293,6 @@ a.card::after, .visit::after, .line::after, .chip:not(.tick):not(:disabled)::aft
 a.note::after { position: static; transform: none; }
 .doc-main strong::after { content: "\a0›" / ""; color: var(--green); font-size: 20px; }
 .card > .chip { border-bottom: 1px solid var(--line); }
-.chip.on { padding-right: 28px; }
 
 /* Today is a black frame, a different kind of mark than the green of appointments and buttons. */
 .card.today, .agenda.today { border: 3px solid var(--today); border-radius: var(--radius); padding: 10px; }
@@ -435,12 +430,9 @@ a.note::after { position: static; transform: none; }
   .btn.more { min-height: 24px !important; padding: 0 6px !important; align-self: flex-start; font-size: 12px; }
   .day > .btn { margin-top: auto; min-height: 44px; }
   .day > .btn.add-day { align-self: center; min-width: 44px; padding: 0; font-size: 22px; }
-  .event { display: flex; flex-direction: column; gap: 2px; padding: 8px 6px; border: 1px solid var(--btn-line); border-radius: var(--radius); background: var(--btn); font-size: 13px; cursor: pointer; overflow-wrap: anywhere; }
+  .event { display: flex; flex-direction: column; gap: 2px; padding: 8px 6px; border: 1px solid var(--btn-line); border-radius: var(--radius); background: var(--btn); color: inherit; text-decoration: none; font-size: 13px; cursor: pointer; overflow-wrap: anywhere; }
   .event[draggable="true"] { cursor: grab; }
-  .event.on { background: var(--tint); box-shadow: inset 0 0 0 2px var(--green); }
   .event.done { background: none; color: var(--muted); }
-  .move { max-width: 560px; }
-  .days { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 
   .table-wrap { overflow-x: auto; }
   .list { width: 100%; border-collapse: collapse; font-size: 14px; }
