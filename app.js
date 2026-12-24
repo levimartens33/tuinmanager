@@ -2313,7 +2313,7 @@ function invoiceRow(i) {
     clientId: i.client.id,
     href: `factuur/${i.id}`,
     title: i.client.name,
-    sub: sentence(i.number, L.fmtDate(i.date), i.paid ? null : `vervalt ${L.fmtDate(i.dueDate)}`, origin.length ? null : 'losse factuur',
+    sub: sentence(i.number, L.fmtDate(i.date), i.paid ? null : `vervalt ${L.fmtDate(i.dueDate)}`, i.deposit ? `voorschot ${L.decStr(i.deposit)}%` : null, origin.length ? null : 'losse factuur',
       !i.paid && i.reminded ? `herinnerd ${L.fmtDate(i.reminded)}` : null),
     remind: step === 'overdue' ? () => remindInvoice(i) : null,
     amount: L.euro(i.totalCents),
@@ -2372,7 +2372,7 @@ function peppolWarning(vat) {
 }
 
 /** Line cards with live amounts and totals. `list()` is looked up again on every keystroke. */
-function lineEditor(list, vatMode, onInput) {
+function lineEditor(list, vatMode, onInput, total = (valid) => L.totals(valid, vatMode), removeLabel = null) {
   const sums = h('div', { class: 'stack' });
   const amounts = [];
   const recalc = () => {
@@ -2384,8 +2384,12 @@ function lineEditor(list, vatMode, onInput) {
       if (ok) valid.push({ qty, priceCents });
       if (amounts[i]) amounts[i].textContent = ok ? L.euro(L.lineAmount(qty, priceCents)) : '–';
     });
-    const t = L.totals(valid, vatMode);
+    const t = total(valid);
     sums.replaceChildren(
+      ...(t.deducted?.length ? [
+        h('div', { class: 'between' }, h('span', null, 'Werk, excl. btw'), h('span', null, L.euro(t.gross.subtotalCents))),
+        ...t.deducted.map((d) => h('div', { class: 'between' }, h('span', null, `Voorschot ${d.number}`), h('span', null, L.euro(-d.subtotalCents)))),
+      ] : []),
       h('div', { class: 'between' }, h('span', null, 'Subtotaal'), h('span', null, L.euro(t.subtotalCents))),
       h('div', { class: 'between' }, h('span', null, `Btw ${t.rate}%`), h('span', null, L.euro(t.vatCents))),
       h('div', { class: 'between total' }, h('span', null, 'Totaal'), h('span', null, L.euro(t.totalCents))));
@@ -2399,7 +2403,7 @@ function lineEditor(list, vatMode, onInput) {
         field('Aantal', decimalInput(l.qty, bind(i, 'qty'))),
         field('Eenheid', input(l.unit, bind(i, 'unit'))),
         field('Prijs excl. (€)', decimalInput(l.price, bind(i, 'price')))),
-      h('div', { class: 'between' }, amounts[i], btn(onInput && l.visitId ? 'Later factureren' : 'Lijn verwijderen', () => update(() => list().splice(i, 1)), 'btn link')));
+      h('div', { class: 'between' }, amounts[i], btn(removeLabel && l.visitId ? removeLabel : 'Lijn verwijderen', () => update(() => list().splice(i, 1)), 'btn link')));
   });
   recalc();
   return { cards, sums };
@@ -2439,6 +2443,42 @@ function lineButtons(list, clientId) {
     btn('+ Vrije lijn', () => add({ desc: '', qty: '1', unit: 'stuk', price: '' })));
 }
 
+function compareCard(draft, found) {
+  const qty = (n, unit) => `${L.decStr(n)} ${unit}`;
+  return card(
+    h('h2', null, 'Offerte en werkbonnen'),
+    found.rows.map((r) => h('div', { class: 'compare' },
+      h('strong', null, r.name),
+      h('span', null, `Offerte: ${r.offered === null ? 'niet apart vermeld' : qty(r.offered, r.unit)}`),
+      h('span', null, `Werkbonnen: ${qty(r.worked, r.unit)}`),
+      h('span', null, `Op deze factuur: ${r.offered === null && !r.charged ? 'niet apart' : qty(r.charged, r.unit)}`),
+      L.canTakeWorked(r) ? btn(r.offered === null ? `${qty(r.worked, r.unit)} extra aanrekenen` : `${qty(r.worked, r.unit)} aanrekenen`,
+        () => update(() => L.takeWorked(state, draft, r)), 'btn', { 'aria-label': `${qty(r.worked, r.unit)} ${r.name} aanrekenen` }) : null)),
+    found.team ? muted('Werkten er meer mensen samen, dan staat die tijd maar één keer op de werkbon.') : null,
+    found.untimed ? muted(`Op ${found.untimed === 1 ? '1 werkbon' : `${found.untimed} werkbonnen`} staan geen uren.`) : null,
+    found.open ? muted(`${found.open === 1 ? '1 werkbon is' : `${found.open} werkbonnen zijn`} nog niet uitgevoerd en niet meegeteld.`) : null);
+}
+
+/** Asks how much of an approved offerte to invoice up front. */
+function depositDialog(quote) {
+  const before = L.depositPercent(state, quote);
+  const percent = decimalInput(before ? '' : '30');
+  const amount = h('p', { class: 'muted' });
+  const show = () => {
+    const n = L.parseDecimal(percent.value);
+    const total = L.totals(L.parseLines(quote.lines), quote.vatMode).totalCents;
+    amount.textContent = n > 0 && n < 100 ? `Ongeveer ${L.euro(L.roundHalf((total * n) / 100))} van ${L.euro(total)}, btw inbegrepen.` : '';
+  };
+  percent.addEventListener('input', show);
+  show();
+  dialog('Voorschot vragen', h('div', { class: 'stack' },
+    before ? muted(`Al gevraagd: ${L.decStr(before)}%.`) : null,
+    field('Percentage van de offerte', percent), amount), [
+    { label: 'Verder', cls: 'btn primary', run: () => { startDraft(quote.clientId, [], quote.id, L.makeDepositDraft(state, quote.id, L.parseDecimal(percent.value), today)); } },
+    { label: 'Annuleren' },
+  ]);
+}
+
 /** Only what an invoice cannot do without and is still empty. */
 function companyDialog(next) {
   const labels = new Map(COMPANY_FIELDS.map(([key, label]) => [key, label]));
@@ -2475,10 +2515,22 @@ function viewDraft() {
       h('div', { class: 'between total' }, h('span', null, 'Excl. btw'), h('span', null, L.euro(L.partsAmount(rest)))))] : []));
   };
   const fromVisits = draft.parts && !draft.quoteId && draft.visitIds.length > 0;
-  const { cards: lines, sums } = lineEditor(() => draft.lines, draft.vatMode, fromVisits ? showRest : null);
-  showRest();
-  const bind = (obj, key) => ({ oninput: (e) => { obj[key] = e.target.value; persist(); } });
   const quote = state.quotes.find((q) => q.id === draft.quoteId);
+  // What the werkbonnen say next to what the offerte said, and a warning when the price goes up.
+  const compareBox = h('div', { class: 'stack' });
+  const aboveBox = h('div', { class: 'stack' });
+  const showCompare = () => {
+    const found = L.compareQuote(state, draft);
+    compareBox.replaceChildren(...(found?.rows.length ? [compareCard(draft, found)] : []));
+    const above = L.aboveQuote(state, draft);
+    aboveBox.replaceChildren(...(above ? [h('div', { class: 'note warn' }, `${L.euro(above)} excl. btw meer dan de offerte. Reken meerwerk alleen aan als de klant ermee akkoord ging.`)] : []));
+  };
+  const { cards: lines, sums } = lineEditor(() => draft.lines, draft.vatMode,
+    fromVisits ? showRest : quote ? showCompare : null,
+    (valid) => L.draftTotals(state, draft, valid), fromVisits ? 'Later factureren' : null);
+  showRest();
+  showCompare();
+  const bind = (obj, key) => ({ oninput: (e) => { obj[key] = e.target.value; persist(); } });
   const other = quote ? [] : L.billableQuotes(state, draft.clientId);
   const due = input(draft.dueDate, { type: 'date', onchange: (e) => { draft.dueDate = e.target.value; draft.dueEdited = true; persist(); } });
   const date = input(draft.date, {
@@ -2507,14 +2559,19 @@ function viewDraft() {
       }
     });
   };
+  const deposits = quote && !draft.deposit ? L.depositsOfQuote(state, quote) : [];
+  const unpaid = deposits.filter((i) => !i.paid);
+  const locked = L.lockedVatMode(state, draft);
   return {
-    title: 'Conceptfactuur',
+    title: draft.deposit ? 'Voorschotfactuur' : 'Conceptfactuur',
     kicker: clientName(draft.clientId),
     nodes: [
       backLink('facturen', 'Facturen'),
       state.settings.proef ? h('div', { class: 'note' }, 'Proefmodus: deze factuur krijgt het stempel PROEF en is niet geldig.') : null,
       peppolWarning(client?.vat),
-      quote ? h('div', { class: 'note' }, `Volgens offerte ${quote.number}. De lijnen en prijzen komen uit de offerte; voeg alleen extra werk toe.${draft.visitIds.length ? ` ${draft.visitIds.length === 1 ? '1 werkbon valt' : `${draft.visitIds.length} werkbonnen vallen`} hieronder en ${draft.visitIds.length === 1 ? 'wordt' : 'worden'} niet apart aangerekend.` : ''}`) : null,
+      unpaid.length ? h('div', { class: 'note warn' }, `Voorschot ${unpaid.map((i) => i.number).join(', ')} staat nog niet als betaald. Het wordt hier wel afgetrokken, dus volg die factuur apart op.`) : null,
+      draft.deposit && quote ? h('div', { class: 'note' }, `Voorschot op offerte ${quote.number}. Bij de slotfactuur gaat dit bedrag er vanzelf weer af.`) : null,
+      quote && !draft.deposit ? h('div', { class: 'note' }, `Volgens offerte ${quote.number}. De lijnen en prijzen komen uit de offerte; voeg alleen extra werk toe.${draft.visitIds.length ? ` ${draft.visitIds.length === 1 ? '1 werkbon valt' : `${draft.visitIds.length} werkbonnen vallen`} hieronder en ${draft.visitIds.length === 1 ? 'wordt' : 'worden'} niet apart aangerekend.` : ''}`) : null,
       other.map((q) => h('div', { class: 'note warn' },
         h('span', null, `Deze klant heeft een goedgekeurde offerte (${q.number}${q.title ? `, ${q.title}` : ''}). Zit dit werk daarin, factureer dan de offerte en niet de werkbonnen, anders betaalt de klant dubbel.`),
         btn('Offerte bekijken', () => go(`offerte/${q.id}`)))),
@@ -2523,12 +2580,15 @@ function viewDraft() {
       card(
         field('Factuurdatum', date),
         field('Vervaldag', due),
-        draft.visitIds.length ? null : field('Datum van het werk (optioneel)', input(draft.workDate, { type: 'date', ...bind(draft, 'workDate') })),
-        field('Btw', select(L.VAT_MODES, draft.vatMode, { onchange: (e) => update(() => { draft.vatMode = e.target.value; }) }))),
-      lines,
-      lineButtons(() => draft.lines, draft.clientId),
+        draft.visitIds.length || draft.deposit ? null : field('Datum van het werk (optioneel)', input(draft.workDate, { type: 'date', ...bind(draft, 'workDate') })),
+        field('Btw', select(L.VAT_MODES, draft.vatMode, { disabled: Boolean(locked), onchange: (e) => update(() => { draft.vatMode = e.target.value; }) }))),
+      compareBox,
+      // The amount of a voorschot follows from the offerte, so there is nothing to edit.
+      draft.deposit ? card(draft.lines.map((l) => h('div', { class: 'between' }, h('span', null, l.desc), h('strong', { class: 'nowrap' }, L.euro(L.parseCents(l.price))))))
+        : [lines, lineButtons(() => draft.lines, draft.clientId)],
       ], [
       card(sums),
+      aboveBox,
       restBox,
       btn('Factuur definitief maken', finalise, 'btn primary big-action'),
       btn('Concept verwijderen', () => confirmDialog('Concept verwijderen?', 'De werkbonnen blijven te factureren.', 'Verwijderen', () => {
@@ -2733,12 +2793,13 @@ function quoteRow(q) {
     clientId: q.clientId,
     href: `offerte/${q.id}`,
     title: clientName(q.clientId),
-    sub: sentence(q.title, q.number, L.fmtDate(q.date), step === 'sent' && L.quoteReminded(q) ? `herinnerd ${L.fmtDate(L.quoteReminded(q))}` : null),
+    sub: sentence(q.title, q.number, L.fmtDate(q.date), step !== 'invoiced' && L.depositPercent(state, q) ? `voorschot ${L.decStr(L.depositPercent(state, q))}% gefactureerd` : null, step === 'sent' && L.quoteReminded(q) ? `herinnerd ${L.fmtDate(L.quoteReminded(q))}` : null),
     amount: quoteTotal(q),
     badges: quoteBadges(q),
     remind: step === 'sent' ? () => remindQuote(q) : null,
     links: [
       ...(visits.length === 1 ? [[`bon/${visits[0].id}`, `Werkbon ${L.fmtDay(visits[0].date)}`]] : visits.length ? [['werkbonnen', `${visits.length} werkbonnen`]] : []),
+      ...L.depositsOfQuote(state, q).map((i) => [`factuur/${i.id}`, i.number]),
       ...(invoice ? [[`factuur/${invoice.id}`, invoice.number]] : []),
     ],
     action,
@@ -2874,6 +2935,7 @@ function viewQuote(id) {
   const setSent = (on) => setQuoteSent(quote, on);
   const canRemind = !problem && L.canRemindQuote(state, quote, today);
   const signable = waiting || accepted;
+  const deposits = L.depositsOfQuote(state, quote);
 
   // Built when the page is put together, so the pdf is only made for an offerte that can be shown.
   const quoteActions = () => {
@@ -2900,11 +2962,13 @@ function viewQuote(id) {
         accepted && !visits.length ? btn('+ Werkbon', () => newWorkorder({ clientId: quote.clientId, quote }), 'btn primary big-action') : null,
         accepted ? btn('Factuur maken', () => invoiceQuote(quote), allDone ? 'btn primary big-action' : 'btn') : null,
         accepted && visits.length ? btn('+ Werkbon', () => newWorkorder({ clientId: quote.clientId, quote })) : null,
+        accepted && !problem ? btn('Voorschot vragen', () => depositDialog(quote)) : null,
         waiting ? btn('Offerte aanpassen', () => go(`offertebewerk/${quote.id}`)) : paperwork,
         key === 'declined' ? btn('Toch nog open', () => set('open')) : null,
       ], [
         candidates.length ? btn('Werkbon koppelen', () => linkDialog(quote, candidates)) : null,
-        accepted ? btn('Toch nog niet goedgekeurd', () => set('open')) : null,
+        // With a voorschot invoiced the offerte can no longer be reopened or changed.
+        accepted && !deposits.length ? btn('Toch nog niet goedgekeurd', () => set('open')) : null,
         sent && !problem ? btn('Toch niet doorgestuurd', () => setSent(false)) : null,
         canRemind && L.quoteReminded(quote) ? btn('Toch niet herinnerd', () => update(() => L.markReminded(quote, null))) : null,
         signable || key === 'invoiced' ? wipeSignature(signature) : null,
@@ -2922,6 +2986,7 @@ function viewQuote(id) {
         h('div', null, quoteStatus(quote)),
         chain([
           [null, 'Deze offerte'],
+          ...deposits.map((i) => [`factuur/${i.id}`, `Voorschot ${i.number}`]),
           ...visits.map((v) => [`bon/${v.id}`, `Werkbon ${L.fmtDay(v.date)}`]),
           invoice ? [`factuur/${invoice.id}`, `Factuur ${invoice.number}`] : null,
         ]),

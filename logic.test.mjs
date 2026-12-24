@@ -752,3 +752,93 @@ test('an invoice needs its sender and an account number', () => {
   assert.deepEqual(L.missingCompanyFields({ ...full, name: ' ', iban: '' }), ['name', 'iban']);
   assert.equal(L.missingCompanyFields({}).length, 6);
 });
+
+/* ---------- voorschotten and offerte against werkbonnen ---------- */
+
+function stateWithQuote(lines, mode = '21') {
+  const s = L.defaultState();
+  s.clients.push({ id: 'c1', name: 'Klant', contact: '', street: 'A 1', zip: '1000', city: 'Brussel', vat: 'BE 0123', phone: '', archived: false });
+  const q = L.newQuote(s, { clientId: 'c1', title: 'Terras', today: '2027-04-01' });
+  Object.assign(q, { lines, vatMode: mode, status: 'accepted', decided: '2027-04-01' });
+  s.quotes.push(q);
+  return { s, q };
+}
+const line = (desc, qty, unit, price) => ({ desc, qty, unit, price });
+const invoice = (s, draft) => L.finaliseInvoice(s, draft);
+const worked = (s, q, id, hours, materials = [], staff) => s.visits.push(L.makeVisit({
+  id, clientId: 'c1', desc: 'Terras', date: '2027-04-05', status: 'done', minutes: hours * 60, billing: 'hourly', priceCents: null, quoteId: q.id, materials, ...(staff ? { staff } : {}),
+}));
+
+test('voorschotten and the final invoice add up to the offerte, to the cent', () => {
+  for (const mode of ['21', '6', 'reverse', 'small']) {
+    for (const price of ['1000,05', '10,01', '333,33', '2850', '99,99']) {
+      for (const parts of [[30], [30, 30], [33.3, 33.3, 33.3], [50, 25]]) {
+        const { s, q } = stateWithQuote([line('Terras', '1', 'stuk', price)], mode);
+        const invoices = parts.map((p) => invoice(s, L.makeDepositDraft(s, q.id, p, '2027-04-02')));
+        invoices.push(invoice(s, L.makeQuoteDraft(s, q.id, [], '2027-04-10')));
+        const full = L.totals(L.parseLines(q.lines), mode);
+        for (const key of ['subtotalCents', 'vatCents', 'totalCents']) {
+          assert.equal(invoices.reduce((t, i) => t + i[key], 0), full[key], `${mode} ${price} ${parts} ${key}`);
+        }
+        const last = invoices.at(-1);
+        assert.equal(last.lines.reduce((t, l) => t + l.amountCents, 0), last.subtotalCents);
+        assert.equal(last.deducted.length, parts.length);
+      }
+    }
+  }
+});
+
+test('a voorschot leaves the offerte and its werkbonnen open; the final invoice closes them', () => {
+  const { s, q } = stateWithQuote([line('Terras', '1', 'stuk', '1000')]);
+  s.visits.push(L.makeVisit({ id: 'v1', clientId: 'c1', desc: 'Terras', date: '2027-04-20', quoteId: q.id }));
+  const deposit = invoice(s, L.makeDepositDraft(s, q.id, 30, '2027-04-02'));
+  assert.equal(deposit.totalCents, 36300);
+  assert.equal(q.invoiceId, null);
+  assert.equal(s.visits[0].invoiceId, null);
+  assert.ok(L.isQuoteBillable(s, q));
+  assert.ok(L.coveringQuote(s, s.visits[0]));
+  assert.throws(() => L.makeDepositDraft(s, q.id, 70, '2027-04-02'), /onder 70%/);
+  const last = invoice(s, L.makeQuoteDraft(s, q.id, [], '2027-04-21'));
+  assert.equal(last.totalCents, 84700);
+  assert.equal(q.invoiceId, last.id);
+  assert.equal(s.visits[0].invoiceId, last.id);
+  assert.match(L.invoiceText(last).rows.at(-1)[0], /voorschot op factuur/i);
+});
+
+test('a voorschot made after the final draft is still taken off, and another btw is refused', () => {
+  const { s, q } = stateWithQuote([line('Terras', '1', 'stuk', '1000')]);
+  const last = L.makeQuoteDraft(s, q.id, [], '2027-04-10');
+  invoice(s, L.makeDepositDraft(s, q.id, 40, '2027-04-02'));
+  assert.throws(() => invoice(s, { ...last, vatMode: '6' }), /dezelfde btw/);
+  assert.throws(() => invoice(s, { ...last, lines: [line('Terras', '1', 'stuk', '300')] }), /creditnota/);
+  assert.equal(invoice(s, last).subtotalCents, 60000);
+});
+
+test('more hours and materials than the offerte: compared, and added on a line of their own', () => {
+  const { s, q } = stateWithQuote([line('Werkuren', '20', 'uur', '45'), line('Boomschors', '5', 'zak', '8')]);
+  worked(s, q, 'v1', 18, [{ name: 'Boomschors', unit: 'zak', qty: 8, priceCents: 900 }], ['a', 'b']);
+  worked(s, q, 'v2', 12, [{ name: 'Compost', unit: 'm³', qty: 2, priceCents: 3000 }]);
+  const draft = L.makeQuoteDraft(s, q.id, ['v1', 'v2'], '2027-04-10');
+  assert.equal(L.aboveQuote(s, draft), 0);
+  const found = L.compareQuote(s, draft);
+  assert.equal(found.team, 1);
+  assert.deepEqual(found.rows.map((r) => [r.name, r.offered, r.worked, r.charged]), [['Werkuren', 20, 30, 20], ['Boomschors', 5, 8, 5], ['Compost', null, 2, 0]]);
+  L.takeWorked(s, draft, found.rows[0]);
+  L.takeWorked(s, draft, found.rows[1]);
+  assert.deepEqual(draft.lines.map((l) => [l.desc, l.qty, l.price]), [['Werkuren', '20', '45'], ['Boomschors', '5', '8'], ['Meerwerk: werkuren', '10', '45'], ['Meerwerk: Boomschors', '3', '8']]);
+  assert.equal(L.aboveQuote(s, draft), 47400);
+  assert.deepEqual(L.compareQuote(s, draft).rows.map((r) => L.canTakeWorked(r)), [false, false, true]);
+});
+
+test('fewer hours lower the offerte line; a fixed price offers no hours to change', () => {
+  const { s, q } = stateWithQuote([line('Werkuren', '20', 'uur', '45')]);
+  worked(s, q, 'v1', 16);
+  const draft = L.makeQuoteDraft(s, q.id, ['v1'], '2027-04-10');
+  L.takeWorked(s, draft, L.compareQuote(s, draft).rows[0]);
+  assert.deepEqual(draft.lines.map((l) => l.qty), ['16']);
+  const fixed = stateWithQuote([line('Aanleg terras', '1', 'stuk', '2850')]);
+  worked(fixed.s, fixed.q, 'v1', 30);
+  const row = L.compareQuote(fixed.s, L.makeQuoteDraft(fixed.s, fixed.q.id, ['v1'], '2027-04-10')).rows[0];
+  assert.equal(row.offered, null);
+  assert.equal(L.canTakeWorked(row), false);
+});

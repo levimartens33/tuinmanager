@@ -88,6 +88,8 @@ main > .btn:not(.primary), .col > .btn:not(.primary), .stack > .btn:not(.primary
 .between { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .between > span:last-child:not(:first-child) { white-space: nowrap; }
 .item { display: flex; align-items: center; gap: 8px; }
+.compare { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding-block: 8px; border-top: 1px solid var(--line); }
+.compare .btn { margin-top: 6px; }
 .item > .grow { overflow-wrap: anywhere; }
 .item input:not(.qty):not([type="checkbox"]), .item select { flex: 1; min-width: 0; }
 .item.end { justify-content: flex-end; }
@@ -483,3 +485,4 @@ a.note::after { position: static; transform: none; }
   .a4 tr, .inv-totals { break-inside: avoid; }
   .watermark { position: fixed; font-size: 34pt; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+.nowrap { white-space: nowrap; }
