@@ -546,12 +546,14 @@ function moveTo(v, date) {
 /** A date on a werkbon with its button beside it. `set` also gets '' when the date is emptied. */
 function dateField(label, value, set, button, hint, attrs = {}) {
   const control = input(value, { type: 'date', 'aria-label': label, ...attrs });
-  // A typed date passes through half-filled values, so it counts when you leave the field or press Enter.
+  // A typed date passes through half-filled values, and an iPhone fills in today as soon as its calendar
+  // opens. In both cases the date counts when you leave the field (or press Enter).
+  const touch = matchMedia('(pointer: coarse)').matches;
   let typing = false;
   const typed = () => { if (typing) { typing = false; set(control.value); } };
-  control.addEventListener('pointerdown', () => { typing = false; });
+  control.addEventListener('pointerdown', () => { if (!touch) typing = false; });
   control.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); typed(); } else if (e.key !== 'Tab') typing = true; });
-  control.addEventListener('change', () => { if (!typing) set(control.value); });
+  control.addEventListener('change', () => { if (touch) typing = true; else if (!typing) set(control.value); });
   control.addEventListener('blur', typed);
   return h('div', { class: 'field' }, h('span', { class: 'label' }, label),
     h('div', { class: 'date-row' }, control, button), hint ? h('span', { class: 'muted' }, hint) : null);
